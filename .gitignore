@@ -1,0 +1,48 @@
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+build/
+out/
+.next/
+artifacts/
+typechain-types/
+.release/
+skills/sweep-dust/runtime/
+
+# Local runtime and tool caches
+.sweep-dust/
+.mm-home/
+.mm-home-byok/
+.npm-cache/
+.tmp/
+.tmp-*/
+.playwright/
+.playwright-mcp/
+.agents/
+.codex/
+.codex-remote-attachments/
+cache/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+config/*private*.pem
+
+# Logs, editor files, and OS metadata
+*.log
+*.tmp
+*.bak
+~$*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local QA captures
+/sweep-dust-*.png
+/token-registry-signature-ui.png

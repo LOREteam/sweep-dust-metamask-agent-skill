@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "runtime": "local-skill-bundle",
+  "installTimeExecution": false,
+  "dynamicDownloads": false,
+  "telemetry": false,
+  "remoteSweepService": false,
+  "filesystem": {
+    "read": [
+      "skill:config/token-registry.json",
+      "skill:config/token-registry.json.sig.json",
+      "skill:config/token-registry-public.pem"
+    ],
+    "write": [
+      "user-app-data:SweepDust/**"
+    ]
+  },
+  "network": {
+    "metamaskAgentWallet": [
+      "status",
+      "inventory",
+      "quote",
+      "execute",
+      "request-status"
+    ],
+    "externalEvidence": "explicit-read-only-consent",
+    "externalComparisonProviders": false,
+    "thirdPartyExecution": false
+  },
+  "wallet": {
+    "rawSigning": false,
+    "rawCalldata": false,
+    "rawTransactionRequests": false,
+    "quoteHandleExecution": "fresh-exact-consent"
+  },
+  "publicOutputProhibitions": [
+    "wallet-address",
+    "token-address",
+    "quote-id",
+    "polling-id",
+    "transaction-hash",
+    "calldata",
+    "raw-provider-diagnostics",
+    "credentials",
+    "env-value",
+    "preview-hash",
+    "token-registry-hash",
+    "preview-session-token",
+    "quote-handle"
+  ]
+}

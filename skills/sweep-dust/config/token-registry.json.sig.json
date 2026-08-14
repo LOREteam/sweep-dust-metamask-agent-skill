@@ -1,0 +1,7 @@
+{
+  "alg": "ed25519",
+  "registrySha256": "8effc4ff629fbcc0526cf0a84a924066aab2efe23a17fff575015d8029593aeb",
+  "registryByteLength": 7383,
+  "signedAtUnixSeconds": 1781949004,
+  "signature": "cS7L6BpWF0tJkQcB02A2Dg18sf3qJi6JDe1j+phAEtxaaEARMY0m7u52+Yz8XNL4Y0AAEJghDZ+jeTpkLthICg=="
+}

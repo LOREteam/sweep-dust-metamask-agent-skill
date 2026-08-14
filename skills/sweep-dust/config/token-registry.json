@@ -1,0 +1,192 @@
+[
+  {
+    "chainId": 1,
+    "token": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "symbol": "USDC",
+    "decimals": 6,
+    "riskLevel": "unknown",
+    "riskReasons": ["Metadata-only canonical stablecoin candidate; execution disabled pending current issuer, simulation, and Agent Wallet quote evidence"],
+    "executableByDefault": false,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Well-known Ethereum USDC metadata added for scan display only",
+        "Execution remains disabled until registry governance signs executable status",
+        "Requires fresh safety feed and Agent Wallet quote evidence before execution"
+      ],
+      "rollbackTrigger": "Remove if issuer metadata, safety feed, simulation, or Agent Wallet balance parsing contradicts this metadata"
+    }
+  },
+  {
+    "chainId": 1,
+    "token": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    "symbol": "USDT",
+    "decimals": 6,
+    "riskLevel": "unknown",
+    "riskReasons": ["Metadata-only stablecoin candidate; execution disabled pending issuer, simulation, blacklist, and Agent Wallet quote evidence"],
+    "executableByDefault": false,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Well-known Ethereum USDT metadata added for scan display only",
+        "Execution remains disabled until registry governance signs executable status",
+        "Requires blacklist, simulation, and Agent Wallet quote evidence before execution"
+      ],
+      "rollbackTrigger": "Remove if issuer metadata, safety feed, simulation, blacklist, or Agent Wallet balance parsing contradicts this metadata"
+    }
+  },
+  {
+    "chainId": 59144,
+    "token": "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+    "symbol": "LINEA",
+    "decimals": 18,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated Linea ecosystem token"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  },
+  {
+    "chainId": 42161,
+    "token": "0x912ce59144191c1204e64559fe8253a0e49e6548",
+    "symbol": "ARB",
+    "decimals": 18,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated Arbitrum governance token"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  },
+  {
+    "chainId": 59144,
+    "token": "0x176211869ca2b568f2a7d4ee941e073a821ee1ff",
+    "symbol": "USDC",
+    "decimals": 6,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated canonical stablecoin"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  },
+  {
+    "chainId": 42161,
+    "token": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "symbol": "USDC",
+    "decimals": 6,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated canonical stablecoin"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  },
+  {
+    "chainId": 42161,
+    "token": "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
+    "symbol": "USDT",
+    "decimals": 6,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated canonical stablecoin"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  },
+  {
+    "chainId": 8453,
+    "token": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "symbol": "USDC",
+    "decimals": 6,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated Circle canonical USDC"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  },
+  {
+    "chainId": 10,
+    "token": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+    "symbol": "USDC",
+    "decimals": 6,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated Circle canonical USDC"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  },
+  {
+    "chainId": 137,
+    "token": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+    "symbol": "USDC",
+    "decimals": 6,
+    "riskLevel": "safe",
+    "riskReasons": ["Curated Circle canonical USDC"],
+    "executableByDefault": true,
+    "governance": {
+      "reviewedAt": "2026-06-19",
+      "reviewer": "local-operator",
+      "evidence": [
+        "Canonical token metadata reviewed for MVP registry",
+        "Local parser, safety-feed, and simulation-feed tests cover registry gating",
+        "Agent Wallet live-readonly matrix coverage"
+      ],
+      "rollbackTrigger": "Remove or disable if safety feed, simulation, issuer, or Agent Wallet quote evidence contradicts safe execution"
+    }
+  }
+]
