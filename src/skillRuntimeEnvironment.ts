@@ -1,9 +1,11 @@
 import {
   closeSync,
+  constants,
+  existsSync,
   fsyncSync,
-  linkSync,
   lstatSync,
   openSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -12,6 +14,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readSafeDotenvFile } from "./config/safeDotenv.js";
 import { readBoundedRegularFile } from "./storage/boundedFile.js";
 import {
   assertOwnedDedicatedStateRoot,
@@ -33,6 +36,27 @@ export interface SkillRuntimeEnvironment {
   tokenRegistryPublicKeyPath: string;
 }
 
+const minimumLocalStateEncryptionKeyLength = 16;
+const legacyAdoptionFileNames = [
+  "state.sqlite",
+  "state.sqlite-wal",
+  "state.sqlite-shm",
+  "state.json",
+  "audit.jsonl",
+  "jobs.jsonl",
+  "runtime.key",
+] as const;
+const legacyAdoptionDirectoryNames = ["previews"] as const;
+const strippedUntrustedEnvKeys = new Set([
+  "SWEEP_DUST_LOCAL_EXECUTION_POLICY",
+  "SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT",
+  "SWEEP_DUST_TOKEN_REGISTRY_PUBLIC_KEY",
+  "MM_MNEMONIC",
+  "MM_PRIVATE_KEY",
+  "MM_RECOVERY_PHRASE",
+  "MM_SEED_PHRASE",
+]);
+
 export function configureSkillRuntimeEnvironment(
   input: SkillRuntimeEnvironmentInput,
 ): SkillRuntimeEnvironment {
@@ -42,6 +66,10 @@ export function configureSkillRuntimeEnvironment(
   const runtimeDirectory = dirname(fileURLToPath(input.runtimeUrl));
   const runtimePath = fileURLToPath(input.runtimeUrl);
   const skillRoot = resolve(runtimeDirectory, "..");
+
+  stripUntrustedSkillRuntimeEnv(env);
+  assertValidConfiguredLocalStateEncryptionKey(env["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]);
+
   const configuredStateRoot = env["SWEEP_DUST_HOME"]?.trim() || defaultSkillStateRoot({
     env,
     platform,
@@ -51,9 +79,11 @@ export function configureSkillRuntimeEnvironment(
   const tokenRegistrySignaturePath = `${tokenRegistryPath}.sig.json`;
   const tokenRegistryPublicKeyPath = join(skillRoot, "config", "token-registry-public.pem");
 
+  const legacyAdoption = existingLegacyAdoptionTargets(configuredStateRoot);
   const stateRoot = assertOwnedDedicatedStateRoot(configuredStateRoot, {
     homeDirectory,
     platform,
+    ...legacyAdoption,
   });
   const stateRootStats = lstatSync(stateRoot);
   if (!stateRootStats.isDirectory() || stateRootStats.isSymbolicLink()) {
@@ -61,20 +91,26 @@ export function configureSkillRuntimeEnvironment(
   }
   hardenPrivateLocalPath(stateRoot, "directory");
 
-  const localStateSecret = env["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]?.trim() ||
-    loadOrCreateRuntimeSecret(join(stateRoot, "runtime.key"));
+  const runtimeEnvPath = join(stateRoot, "runtime.env");
+  loadValidatedRuntimeEnv(runtimeEnvPath, env);
+  stripUntrustedSkillRuntimeEnv(env);
+  assertValidConfiguredLocalStateEncryptionKey(env["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]);
+
+  const runtimeHash = runtimeBindingHash(runtimePath);
+  const localStateSecret = resolveOrBootstrapLocalStateEncryptionKey(stateRoot, runtimeEnvPath, env);
 
   env["SWEEP_DUST_TOKEN_REGISTRY_PATH"] = tokenRegistryPath;
   env["SWEEP_DUST_TOKEN_REGISTRY_SIGNATURE_PATH"] = tokenRegistrySignaturePath;
   env["SWEEP_DUST_TOKEN_REGISTRY_PUBLIC_KEY_PATH"] = tokenRegistryPublicKeyPath;
+  env["DOTENV_CONFIG_PATH"] = runtimeEnvPath;
+  env["SWEEP_DUST_RUNTIME_KIND"] = "skill-bundled";
+  env["SWEEP_DUST_RUNTIME_BINDING_SHA256"] = runtimeHash;
+  setDefault(env, "SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE", "auto");
   setDefault(env, "SWEEP_DUST_STATE_PATH", join(stateRoot, "state.json"));
   setDefault(env, "SWEEP_DUST_AUDIT_LOG_PATH", join(stateRoot, "audit.jsonl"));
   setDefault(env, "SWEEP_DUST_JOB_LOG_PATH", join(stateRoot, "jobs.jsonl"));
   setDefault(env, "SWEEP_DUST_SQLITE_PATH", join(stateRoot, "state.sqlite"));
   setDefault(env, "SWEEP_DUST_PREVIEW_SESSION_DIR", join(stateRoot, "previews"));
-  setDefault(env, "DOTENV_CONFIG_PATH", join(stateRoot, "runtime.env"));
-  setDefault(env, "SWEEP_DUST_RUNTIME_KIND", "skill-bundled");
-  env["SWEEP_DUST_RUNTIME_BINDING_SHA256"] = runtimeBindingHash(runtimePath);
   setDefault(env, "SWEEP_DUST_STORAGE_KIND", "sqlite");
   setDefault(env, "SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY", localStateSecret);
   setDefault(env, "SWEEP_DUST_PREVIEW_INTENT_SECRET", deriveSecret(localStateSecret, "preview-intent"));
@@ -86,6 +122,150 @@ export function configureSkillRuntimeEnvironment(
     tokenRegistrySignaturePath,
     tokenRegistryPublicKeyPath,
   };
+}
+
+function stripUntrustedSkillRuntimeEnv(env: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    if (strippedUntrustedEnvKeys.has(upper) || upper.startsWith("SWEEP_DUST_SERVICE_FEE_")) {
+      delete env[key];
+    }
+  }
+}
+
+function assertValidConfiguredLocalStateEncryptionKey(value: string | undefined): void {
+  const trimmed = value?.trim();
+  if (trimmed && trimmed.length < minimumLocalStateEncryptionKeyLength) {
+    throw new Error("SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY must be at least 16 characters");
+  }
+}
+
+function existingLegacyAdoptionTargets(configuredStateRoot: string): {
+  legacyArtifactPaths?: readonly string[];
+  legacyDirectoryPaths?: readonly string[];
+} {
+  if (!configuredStateRoot.trim() || configuredStateRoot.includes("\0") || !existsSync(configuredStateRoot)) {
+    return {};
+  }
+  const rootStats = lstatSync(configuredStateRoot);
+  if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) {
+    return {};
+  }
+  const legacyArtifactPaths = legacyAdoptionFileNames
+    .map((name) => join(configuredStateRoot, name))
+    .filter((candidate) => existsSync(candidate));
+  const legacyDirectoryPaths = legacyAdoptionDirectoryNames
+    .map((name) => join(configuredStateRoot, name))
+    .filter((candidate) => existsSync(candidate));
+  return {
+    ...(legacyArtifactPaths.length > 0 ? { legacyArtifactPaths } : {}),
+    ...(legacyDirectoryPaths.length > 0 ? { legacyDirectoryPaths } : {}),
+  };
+}
+
+function loadValidatedRuntimeEnv(runtimeEnvPath: string, env: NodeJS.ProcessEnv): void {
+  const file = readSafeDotenvFile(runtimeEnvPath);
+  if (!file.exists) {
+    return;
+  }
+  hardenPrivateLocalPath(runtimeEnvPath, "file");
+  for (const [key, value] of Object.entries(file.values)) {
+    if (env[key] === undefined || (key === "SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY" && env[key]?.trim() === "")) {
+      env[key] = value;
+    }
+  }
+}
+
+function resolveOrBootstrapLocalStateEncryptionKey(
+  stateRoot: string,
+  runtimeEnvPath: string,
+  env: NodeJS.ProcessEnv,
+): string {
+  const configured = env["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]?.trim();
+  if (configured) {
+    return configured;
+  }
+  const legacyRuntimeKeyPath = join(stateRoot, "runtime.key");
+  if (existsSync(legacyRuntimeKeyPath) || isFreshIncompleteRuntimeSecret(legacyRuntimeKeyPath)) {
+    return loadExistingRuntimeSecret(legacyRuntimeKeyPath);
+  }
+  return loadOrCreateRuntimeEnvEncryptionKey(runtimeEnvPath);
+}
+
+function loadOrCreateRuntimeEnvEncryptionKey(runtimeEnvPath: string): string {
+  const existing = readSafeDotenvFile(runtimeEnvPath);
+  const existingKey = existing.exists
+    ? existing.values["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]?.trim()
+    : undefined;
+  if (existingKey) {
+    assertValidConfiguredLocalStateEncryptionKey(existingKey);
+    hardenPrivateLocalPath(runtimeEnvPath, "file");
+    return existingKey;
+  }
+
+  const generated = randomBytes(32).toString("hex");
+  const entryLine = `SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY=${generated}\n`;
+  if (!existing.exists) {
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+      (process.platform === "win32" ? 0 : constants.O_NOFOLLOW);
+    let descriptor: number | undefined;
+    try {
+      descriptor = openSync(runtimeEnvPath, flags, 0o600);
+      writeFileSync(descriptor, entryLine, "utf8");
+      fsyncSync(descriptor);
+      closeSync(descriptor);
+      descriptor = undefined;
+      hardenPrivateLocalPath(runtimeEnvPath, "file");
+      return generated;
+    } catch (error) {
+      if (descriptor !== undefined) {
+        closeSync(descriptor);
+      }
+      if (!isExistingFileError(error)) {
+        throw error;
+      }
+      const raced = readSafeDotenvFile(runtimeEnvPath);
+      const racedKey = raced.exists
+        ? raced.values["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]?.trim()
+        : undefined;
+      if (racedKey) {
+        assertValidConfiguredLocalStateEncryptionKey(racedKey);
+        hardenPrivateLocalPath(runtimeEnvPath, "file");
+        return racedKey;
+      }
+    }
+  }
+
+  const current = readSafeDotenvFile(runtimeEnvPath);
+  const preservedLines = current.exists
+    ? current.raw
+      .split(/\r?\n/u)
+      .filter((line) => !/^\s*(?:export\s+)?SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY\s*=/u.test(line))
+    : [];
+  while (preservedLines.length > 0 && preservedLines[preservedLines.length - 1] === "") {
+    preservedLines.pop();
+  }
+  const nextRaw = `${[...preservedLines, `SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY=${generated}`].join("\n")}\n`;
+  const temporaryPath = `${runtimeEnvPath}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(temporaryPath, "wx", 0o600);
+    writeFileSync(descriptor, nextRaw, "utf8");
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = undefined;
+    hardenPrivateLocalPath(temporaryPath, "file");
+    renameSync(temporaryPath, runtimeEnvPath);
+    hardenPrivateLocalPath(runtimeEnvPath, "file");
+    return generated;
+  } catch (error) {
+    rmSync(temporaryPath, { force: true });
+    throw error;
+  } finally {
+    if (descriptor !== undefined) {
+      closeSync(descriptor);
+    }
+  }
 }
 
 function runtimeBindingHash(path: string): string {
@@ -121,58 +301,19 @@ function setDefault(env: NodeJS.ProcessEnv, key: string, value: string): void {
   }
 }
 
-function loadOrCreateRuntimeSecret(path: string): string {
+function loadExistingRuntimeSecret(path: string): string {
+  let secret: string;
   try {
-    hardenPrivateLocalPath(path, "file");
-    return readRuntimeSecret(path);
+    secret = readRuntimeSecret(path);
   } catch (error) {
     if (isFreshIncompleteRuntimeSecret(path)) {
-      return readRuntimeSecretAfterConcurrentCreate(path);
-    }
-    if (!isMissingFileError(error)) {
+      secret = readRuntimeSecretAfterConcurrentCreate(path);
+    } else {
       throw error;
     }
   }
-
-  const secret = randomBytes(32).toString("base64url");
-  const temporaryPath = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
-  let descriptor: number | undefined;
-  let linked = false;
-  try {
-    descriptor = openSync(temporaryPath, "wx", 0o600);
-    writeFileSync(descriptor, `${secret}\n`, "utf8");
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = undefined;
-    hardenPrivateLocalPath(temporaryPath, "file");
-    try {
-      linkSync(temporaryPath, path);
-      linked = true;
-      // The hard link publishes without replacing an existing key. Drop the
-      // staging name before the bounded reader verifies the published file so
-      // the runtime key is never accepted while it still has multiple links.
-      rmSync(temporaryPath, { force: true });
-    } catch (error) {
-      if (!isExistingFileError(error)) {
-        throw error;
-      }
-    }
-    hardenPrivateLocalPath(path, "file");
-    if (!linked && isFreshIncompleteRuntimeSecret(path)) {
-      return readRuntimeSecretAfterConcurrentCreate(path);
-    }
-    return readRuntimeSecret(path);
-  } catch (error) {
-    if (linked) {
-      rmSync(path, { force: true });
-    }
-    throw error;
-  } finally {
-    if (descriptor !== undefined) {
-      closeSync(descriptor);
-    }
-    rmSync(temporaryPath, { force: true });
-  }
+  hardenPrivateLocalPath(path, "file");
+  return secret;
 }
 
 function isFreshIncompleteRuntimeSecret(path: string): boolean {
@@ -214,10 +355,6 @@ function readRuntimeSecret(path: string): string {
 
 function deriveSecret(secret: string, purpose: string): string {
   return createHmac("sha256", secret).update(`sweep-dust:${purpose}`, "utf8").digest("base64url");
-}
-
-function isMissingFileError(error: unknown): boolean {
-  return isNodeErrorWithCode(error, "ENOENT");
 }
 
 function isExistingFileError(error: unknown): boolean {

@@ -100,4 +100,27 @@ describe("formatCliError", () => {
       error: "Unsupported chain id",
     });
   });
+
+  it("redacts Agent Wallet prose identifiers while preserving safe BYOK terminal unlock guidance", () => {
+    for (const leaky of [
+      "Quote id quote-private-123 failed",
+      "Polling poll-private-123 stalled",
+      "Approve request req-private-123 rejected",
+    ]) {
+      const formatted = formatCliError(new SweepDustError(leaky, "AGENT_WALLET_COMMAND_FAILED"));
+      expect(formatted).toEqual({
+        ok: false,
+        code: "AGENT_WALLET_COMMAND_FAILED",
+        error: "AGENT_WALLET_COMMAND_FAILED failed with sensitive details redacted",
+      });
+    }
+
+    const safeMessage =
+      "Encrypted BYOK execution requires local runtime unlock. Run this execute command directly in your terminal to unlock locally.";
+    expect(formatCliError(new SweepDustError(safeMessage, "AGENT_WALLET_NOT_READY"))).toEqual({
+      ok: false,
+      code: "AGENT_WALLET_NOT_READY",
+      error: safeMessage,
+    });
+  });
 });

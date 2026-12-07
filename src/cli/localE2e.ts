@@ -619,14 +619,26 @@ async function preflightScenario(
   env: NodeJS.ProcessEnv,
   nowUnixSeconds: number,
 ): Promise<Record<string, unknown>> {
-  const registry = loadTokenRegistryWithMetadata(env["SWEEP_DUST_TOKEN_REGISTRY_PATH"]);
+  const registryEnv =
+    env["SWEEP_DUST_TOKEN_REGISTRY_PATH"] ||
+    env["SWEEP_DUST_TOKEN_REGISTRY_PUBLIC_KEY_PATH"] ||
+    env["SWEEP_DUST_TOKEN_REGISTRY_PUBLIC_KEY"]
+      ? env
+      : {
+        ...env,
+        SWEEP_DUST_TOKEN_REGISTRY_PUBLIC_KEY_PATH: join(process.cwd(), "config", "token-registry-public.pem"),
+      };
+  const registry = loadTokenRegistryWithMetadata(
+    registryEnv["SWEEP_DUST_TOKEN_REGISTRY_PATH"],
+    undefined,
+    registryEnv,
+  );
   const result = await buildCliPreflight({
     agentWallet: readyAgentWallet(),
     jobStore: new InMemorySweepJobStore(() => nowUnixSeconds),
     env: {
-      ...env,
+      ...registryEnv,
       SWEEP_DUST_STORAGE_KIND: "sqlite",
-      SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE: "false",
       SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
       SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT: "",
     },

@@ -60,9 +60,8 @@ export interface TokenRegistrySignatureMetadata {
   signedAtUnixSeconds?: number;
 }
 
-export function signedTokenRegistryRequiredForExecute(env: NodeJS.ProcessEnv): boolean {
-  const value = env["SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE"]?.trim().toLowerCase();
-  return value !== "false" && value !== "0" && value !== "no";
+export function signedTokenRegistryRequiredForExecute(_env: NodeJS.ProcessEnv = process.env): boolean {
+  return true;
 }
 
 export function assertSignedTokenRegistryForExecute(
@@ -479,6 +478,11 @@ function verifyTokenRegistrySignature(
   }
 
   const publicKey = createPublicKey(options.publicKeyPem);
+  if (publicKey.asymmetricKeyType !== "ed25519") {
+    throw new SweepDustError("Token registry public key must use Ed25519", "INVARIANT_FAILED", {
+      asymmetricKeyType: publicKey.asymmetricKeyType ?? "unknown",
+    });
+  }
   const verified = verify(
     null,
     Buffer.from(rawRegistry),

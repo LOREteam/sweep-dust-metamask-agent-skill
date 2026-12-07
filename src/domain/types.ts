@@ -58,6 +58,7 @@ export interface UserSweepRequest {
   minNetProfitUsd: UsdAmountString;
   maxTotalSweepUsd: UsdAmountString;
   maxGasAndFeesUsd: UsdAmountString;
+  maxTotalFeesUsd?: UsdAmountString;
   allowUneconomicSwaps?: boolean;
   nativeGasReserveUsd?: UsdAmountString;
   policyTtlSeconds?: number;
@@ -128,6 +129,7 @@ interface SweepPolicyBase {
   bridgePermissions: BridgePermission[];
   maxTotalSweepUsd: UsdAmountString;
   maxGasAndFeesUsd: UsdAmountString;
+  maxTotalFeesUsd?: UsdAmountString;
   minNetProfitUsd: UsdAmountString;
   allowUneconomicSwaps?: boolean;
   quoteStrategy?: AgentWalletQuoteStrategy;
@@ -209,6 +211,7 @@ export interface AgentWalletQuote {
   quoteId: string;
   fromSymbol: string;
   toSymbol: string;
+  buyDecimals?: number;
   fromAssetId?: string;
   toAssetId?: string;
   fromChainId: number;
@@ -288,6 +291,7 @@ export interface NormalizedQuote {
   sellSymbol: string;
   buyToken: HexAddress | "native";
   buySymbol: string;
+  buyDecimals?: number;
   sellAmountRaw: bigint;
   sellAmountHuman: HumanAmountString;
   minBuyAmountRaw: bigint;

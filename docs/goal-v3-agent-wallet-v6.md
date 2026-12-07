@@ -2,7 +2,7 @@
 
 ## Active contract
 
-The reviewed execution runtime is `@metamask/agent-wallet` `5.2.0` on Node
+The reviewed execution runtime is `@metamask/agent-wallet` `8.0.0` on Node
 `>=22.18`. This document is the active product and engineering contract.
 Older planning documents are historical evidence only and must not be used to form
 CLI commands, release claims, or user guidance.
@@ -46,8 +46,9 @@ Guard Mode is the production mode. Beast Mode is local diagnostics only.
   deadline. Refresh stale quotes before consent and never change the reviewed
   route after consent.
 - Start at `0.5%` slippage and increase only to the user-selected maximum.
-  The user-visible fee cap applies to every operation. A fee-limit sweep mode
-  must not hide valid operations behind an implicit profitability threshold.
+  The user-visible per-operation and total fee caps apply to every operation.
+  Profitability-first (`allowUneconomicSwaps: false`) is the default; explicit
+  cleanup mode (`allowUneconomicSwaps: true`) opts into zero-net dust removal.
 - Persist checkpoints before MFA/polling. Resume status polling after restart,
   never create a replacement submission for an existing request, and prove
   source/destination balances before terminal success.

@@ -209,7 +209,7 @@ describe("local atomic state", () => {
     expect(readLocalState(`${filePath}.bak`, options).jobs).toEqual([{ sweepId: "first-secret" }]);
   });
 
-  it("encrypts migrated plaintext backup snapshots when encryption is enabled later", () => {
+  it("fails closed on plaintext local state when encryption is configured, and encrypts backup after explicit migration", () => {
     const dir = mkdtempSync(join(tmpdir(), "sweep-local-state-plaintext-backup-migration-"));
     const filePath = join(dir, "state.json");
     const options = { encryptionKey: "local-state-test-key-123" };
@@ -219,6 +219,15 @@ describe("local atomic state", () => {
       jobs: [{ sweepId: "plaintext-before-encryption" }],
       audit: [],
     });
+
+    expect(() => readLocalState(filePath, options)).toThrow("Local state could not be decrypted");
+    expect(() => writeLocalStateAtomic(filePath, {
+      version: 1,
+      jobs: [{ sweepId: "should-not-overwrite-plaintext" }],
+      audit: [],
+    }, options)).toThrow("Local state could not be decrypted");
+
+    expect(encryptLocalStateFileInPlace(filePath, options)).toBe(true);
     writeLocalStateAtomic(filePath, {
       version: 1,
       jobs: [{ sweepId: "encrypted-after-enable" }],

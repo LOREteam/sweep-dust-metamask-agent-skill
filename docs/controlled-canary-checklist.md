@@ -30,7 +30,7 @@ updated.
 
 Before each canary:
 
-- MetaMask Agent Wallet remains the exact reviewed `5.2.0` CLI contract. This is necessary but not sufficient for submission: the current local BYOK build remains quote-only until an independently signed complete execution bundle is trusted.
+- MetaMask Agent Wallet remains the reviewed `8.0.0` CLI contract (`6.0.0`/`6.1.3` read-only compatible). This is necessary but not sufficient for submission in the repository canary runner: the local repository build remains quote-only until an independently signed complete execution bundle is trusted.
 - MetaMask Agent Wallet is the only executor.
 - Relay, LI.FI, Bungee, raw calldata, raw transaction requests, provider
   requests, approval payloads, and third-party router payloads are not used as

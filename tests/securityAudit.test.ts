@@ -1404,7 +1404,7 @@ console.log(JSON.stringify({ ok: true }));
   it("fails when the README omits the CLI real-execution boundary", () => {
     const rootDir = createAuditRoot(requiredScripts, {
       readme: baseReadme().replace(
-        "Until independently verified execution authority exists, every swap submission is blocked before spawn.\n",
+        "Until independently verified execution authority exists, repository HTTP swap submission remains blocked before spawn.\n",
         "",
       ),
     });
@@ -1940,7 +1940,7 @@ console.log(JSON.stringify({ ok: true }));
   it("fails when the security checklist omits native network fee USD cap binding", () => {
     const rootDir = createAuditRoot(requiredScripts, {
       securityChecklist: baseSecurityChecklist().replace(
-        "- Native-paid Agent Wallet 5.2.0 quotes require a conservative `networkFee.usd` estimate derived from current source-chain native balance valuation before becoming executable; missing price evidence blocks the route, Preview includes that estimate in `estimatedFeesUsd`, and execute recomputes it against the reviewed per-operation fee cap before every submission.\n",
+        "- Native-paid Agent Wallet 8.0.0 quotes require a conservative `networkFee.usd` estimate derived from current source-chain native balance valuation before becoming executable; missing price evidence blocks the route, Preview includes that estimate in `estimatedFeesUsd`, and execute recomputes it against the reviewed per-operation fee cap before every submission.\n",
         "",
       ),
     });
@@ -1959,7 +1959,7 @@ console.log(JSON.stringify({ ok: true }));
   it("fails when the security checklist omits gasless fee-token repricing", () => {
     const rootDir = createAuditRoot(requiredScripts, {
       securityChecklist: baseSecurityChecklist().replace(
-        "- Gas-included Agent Wallet 5.2.0 source-token service and relay fees bind raw amounts and opaque asset identities into Preview; execute reprices them from the fresh raw balance and current USD valuation with upward rounding, and identity, price, or per-operation fee-cap drift makes zero `executeQuote` calls.\n",
+        "- Gas-included Agent Wallet 8.0.0 source-token service and relay fees bind raw amounts and opaque asset identities into Preview; execute reprices them from the fresh raw balance and current USD valuation with upward rounding, and identity, price, or per-operation fee-cap drift makes zero `executeQuote` calls.\n",
         "",
       ),
     });
@@ -1978,7 +1978,7 @@ console.log(JSON.stringify({ ok: true }));
   it("fails when the security checklist omits the positive net-benefit invariant", () => {
     const rootDir = createAuditRoot(requiredScripts, {
       securityChecklist: baseSecurityChecklist().replace(
-        "- Ordinary CLI, HTTP, and UI flows default to cleanup-over-profit so zero-net dust routes may be admitted while quote, positive gross output, risk, slippage, per-operation fee cap, native reserve/outflow, route, and fresh-balance guards still pass. Explicit `allowUneconomicSwaps=false` opts into strictly positive-net admission, and either value is Preview/consent/execute bound.\n",
+        "- Ordinary CLI, HTTP, and UI flows default to profitability-first (`allowUneconomicSwaps=false`) so strictly positive net USD is required while quote, positive gross output, risk, slippage, per-operation fee cap, native reserve/outflow, route, and fresh-balance guards still pass. Explicit `allowUneconomicSwaps=true` opts into zero-net cleanup admission, and either value is Preview/consent/execute bound.\n",
         "",
       ),
     });
@@ -2092,7 +2092,7 @@ console.log(JSON.stringify({ ok: true }));
   it("fails when the security checklist omits preview native settings review", () => {
     const rootDir = createAuditRoot(requiredScripts, {
       securityChecklist: baseSecurityChecklist().replace(
-        "- Preview responses bind selected dust value, maximum total outflow, per-operation fee cap, aggregate Agent Wallet route fees, disabled zero Sweep Dust service fee, slippage, native gas reserve, native minimum bridge, destination native target, and native sweep percent. The ordinary UI explicitly shows maximum total outflow and `Sweep Dust service fee: Disabled (0 bps; 0 USD cap)`; any fee-policy drift is labeled unsafe. When every executable v6 step has complete gas economics, the main UI separates MetaMask service fees from remaining gas/network/route/bridge fees; incomplete evidence falls back to an honest aggregate-only total. The fixed execution provider remains hidden from the ordinary flow.\n",
+        "- Preview responses bind selected dust value, maximum total outflow, per-operation fee cap, aggregate Agent Wallet route fees, disabled zero Sweep Dust service fee, slippage, native gas reserve, native minimum bridge, destination native target, and native sweep percent. The ordinary UI explicitly shows maximum total outflow and `Sweep Dust service fee: Disabled (0 bps; 0 USD cap)`; any fee-policy drift is labeled unsafe. When every executable 8.0.0 step has complete gas economics, the main UI separates MetaMask service fees from remaining gas/network/route/bridge fees; incomplete evidence falls back to an honest aggregate-only total. The fixed execution provider remains hidden from the ordinary flow.\n",
         "",
       ),
     });
@@ -3614,13 +3614,13 @@ function baseReadme(): string {
     "# Sweep Dust Agent Wallet MVP",
     "The current product flow uses one existing encrypted BYOK wallet and is not a replacement wallet.",
     "The user reviews one immutable batch Preview. Binding drift requires a fresh Preview.",
-    "The current build stops at quote review and remains quote-only.",
+    "The current build stops at quote review and standalone Skill is guard-mode-consent-bound.",
     "It models one batch approval as a bounded local Preview. A future executable release requires a fresh Preview, exact review, and fresh bounded consent.",
     "The Agent Wallet CLI owns encrypted mnemonic storage.",
-    "The reviewed dependency is exactly MetaMask Agent Wallet CLI `5.2.0`.",
+    "The reviewed dependency is MetaMask Agent Wallet CLI `8.0.0`.",
     "Existing-wallet operations use `SWEEP_DUST_BYOK_MM_HOME`, which must remain distinct from `MM_HOME`.",
     "Ordinary users never enter a wallet address, mnemonic, or password.",
-    "Until independently verified execution authority exists, every swap submission is blocked before spawn.",
+    "Until independently verified execution authority exists, repository HTTP swap submission remains blocked before spawn.",
     "Ordinary users do not type wallet addresses, `.env` values, `previewHash`, `tokenRegistryHash`, quote handles, token addresses, calldata, raw diagnostics, or internal Preview/session tokens; the Skill or UI transport retains and submits those bindings internally.",
     "Relay/Jumper/Bungee can be enabled for quote-only comparison, but real execution still uses MetaMask Agent Wallet quotes only.",
     "",
@@ -3630,8 +3630,8 @@ function baseReadme(): string {
 function baseSecurityReviewReport(): string {
   return [
     "# Security Review Report",
-    "The current artifact is quote-only and is not a production-readiness certification.",
-    "The reviewed MetaMask Agent Wallet dependency is exactly CLI `5.2.0`.",
+    "The standalone Skill is guard-mode-consent-bound and this report is not a production-readiness certification.",
+    "The reviewed MetaMask Agent Wallet dependency is CLI `8.0.0`.",
     "Existing-wallet BYOK operations use `SWEEP_DUST_BYOK_MM_HOME`, which must remain distinct from `MM_HOME`.",
     "A complete plan may set `quotePlanReady`; `executionAuthorityVerified` and `submissionReady` remain false.",
     "Submission paths stop before process spawn while authority is unverified.",
@@ -3646,7 +3646,7 @@ function baseDemoScript(): string {
     "# Demo Script",
     "## Demo Goal",
     "Show a quote-only review flow.",
-    "The reviewed contract is MetaMask Agent Wallet CLI `5.2.0`.",
+    "The reviewed contract is MetaMask Agent Wallet CLI `8.0.0`.",
     "The BYOK profile uses `SWEEP_DUST_BYOK_MM_HOME`, distinct from `MM_HOME`.",
     "`quotePlanReady` can become true while `executionAuthorityVerified` and `submissionReady` remain false.",
     "A future executable build requires independently verified authority, a fresh quote, exact review, and fresh bounded consent.",
@@ -3665,8 +3665,8 @@ function baseDemoScript(): string {
 function baseExternalSecurityReview(): string {
   return [
     "# External Security Review",
-    "The current integration is quote-only and uses exact MetaMask Agent Wallet CLI `5.2.0`.",
-    "Execution authority is unverified, so the current boundary is zero-spawn.",
+    "The standalone Skill is guard-mode-consent-bound and uses MetaMask Agent Wallet CLI `8.0.0`.",
+    "Execution authority is unverified on the HTTP path, so that boundary is zero-spawn.",
     "`SWEEP_DUST_BYOK_MM_HOME` and `MM_HOME` require profile isolation; review active account binding.",
     "`quotePlanReady` is distinct from `executionAuthorityVerified` and `submissionReady`; this is not production readiness.",
     "Read-only and live-readonly evidence uses redaction that omits raw CLI output, raw provider output, and raw diagnostics.",
@@ -4059,9 +4059,9 @@ function baseSecurityChecklist(): string {
 - Controlled live execute matrix checks storage-hardening blockers directly before reading the Agent Wallet address, quoting, or executing; it does not rely only on doctor, CLI preflight, or HTTP preflight.
 - Controlled live execute fails closed before quoting or executing when the active Agent Wallet address is unavailable or does not exactly match \`SWEEP_DUST_LIVE_EXECUTE_EXPECTED_WALLET\`.
 - Every Agent Wallet quote submission re-reads the active wallet address; an unavailable or changed address stops that and all remaining submissions before \`executeQuote\`.
-- Native-paid Agent Wallet 5.2.0 quotes require a conservative \`networkFee.usd\` estimate derived from current source-chain native balance valuation before becoming executable; missing price evidence blocks the route, Preview includes that estimate in \`estimatedFeesUsd\`, and execute recomputes it against the reviewed per-operation fee cap before every submission.
-- Gas-included Agent Wallet 5.2.0 source-token service and relay fees bind raw amounts and opaque asset identities into Preview; execute reprices them from the fresh raw balance and current USD valuation with upward rounding, and identity, price, or per-operation fee-cap drift makes zero \`executeQuote\` calls.
-- Ordinary CLI, HTTP, and UI flows default to cleanup-over-profit so zero-net dust routes may be admitted while quote, positive gross output, risk, slippage, per-operation fee cap, native reserve/outflow, route, and fresh-balance guards still pass. Explicit \`allowUneconomicSwaps=false\` opts into strictly positive-net admission, and either value is Preview/consent/execute bound.
+- Native-paid Agent Wallet 8.0.0 quotes require a conservative \`networkFee.usd\` estimate derived from current source-chain native balance valuation before becoming executable; missing price evidence blocks the route, Preview includes that estimate in \`estimatedFeesUsd\`, and execute recomputes it against the reviewed per-operation fee cap before every submission.
+- Gas-included Agent Wallet 8.0.0 source-token service and relay fees bind raw amounts and opaque asset identities into Preview; execute reprices them from the fresh raw balance and current USD valuation with upward rounding, and identity, price, or per-operation fee-cap drift makes zero \`executeQuote\` calls.
+- Ordinary CLI, HTTP, and UI flows default to profitability-first (\`allowUneconomicSwaps=false\`) so strictly positive net USD is required while quote, positive gross output, risk, slippage, per-operation fee cap, native reserve/outflow, route, and fresh-balance guards still pass. Explicit \`allowUneconomicSwaps=true\` opts into zero-net cleanup admission, and either value is Preview/consent/execute bound.
 - \`doctor\` CLI and the authenticated local HTTP endpoint run the same bounded version, auth-status, init-status, and active-EVM-wallet probes; failures expose only bounded categories and recovery actions, never raw CLI output or wallet addresses.
 - Do not add external execution until a separate reviewed security design and MetaMask-native binding boundary exist.
 - Do not treat Agent Wallet CLI text parsing as a permanent production contract.
@@ -4084,7 +4084,7 @@ function baseSecurityChecklist(): string {
 - Skipped-route diagnostics prefer bounded machine \`diagnosticCode\` fields; sanitized human reason text is a legacy fallback and cannot override the machine code.
 - HTTP/UI sweep settings enforce hard USD ceilings before preview, job creation, or execute: minimum dust at 100 USD, maximum dust per token at 1,000 USD, native minimum bridge and destination native target at 100 USD, and per-operation fee plus native gas reserve at 25 USD. New ordinary clients do not send or display an aggregate total cap.
 - Destination symbols must match the selected destination chain native token before preview, job creation, or execute; supported native symbols include ETH, POL, BNB, AVAX, and CELO.
-- Preview responses bind selected dust value, maximum total outflow, per-operation fee cap, aggregate Agent Wallet route fees, disabled zero Sweep Dust service fee, slippage, native gas reserve, native minimum bridge, destination native target, and native sweep percent. The ordinary UI explicitly shows maximum total outflow and \`Sweep Dust service fee: Disabled (0 bps; 0 USD cap)\`; any fee-policy drift is labeled unsafe. When every executable v6 step has complete gas economics, the main UI separates MetaMask service fees from remaining gas/network/route/bridge fees; incomplete evidence falls back to an honest aggregate-only total. The fixed execution provider remains hidden from the ordinary flow.
+- Preview responses bind selected dust value, maximum total outflow, per-operation fee cap, aggregate Agent Wallet route fees, disabled zero Sweep Dust service fee, slippage, native gas reserve, native minimum bridge, destination native target, and native sweep percent. The ordinary UI explicitly shows maximum total outflow and \`Sweep Dust service fee: Disabled (0 bps; 0 USD cap)\`; any fee-policy drift is labeled unsafe. When every executable 8.0.0 step has complete gas economics, the main UI separates MetaMask service fees from remaining gas/network/route/bridge fees; incomplete evidence falls back to an honest aggregate-only total. The fixed execution provider remains hidden from the ordinary flow.
 - Preview policy scope renders selected source chains, destination, executable provider, and reviewed token safety summaries without raw token amounts; this scope is bound into the reviewed preview hash.
 - The API contract exposes a MetaMask Extension Dust Sweep Intent schema that binds source chains, destination, dust thresholds, native gas reserve, per-operation fee cap, slippage cap, policy scope, Guard Mode policy, preview intent, skipped diagnostic codes, fresh-approval triggers, and the MetaMask Agent Wallet execution boundary.
 - Native MetaMask quote handles must echo reviewed route, slippage, expected raw output, minimum raw output, and fee USD fields, and native execute calls require reviewed preview, registry, policy expiry, chain scope, native gas reserve, cap, and slippage metadata before the host receives a quote handle for execution.

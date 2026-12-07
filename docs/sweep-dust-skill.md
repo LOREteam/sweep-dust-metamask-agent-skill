@@ -6,31 +6,16 @@ This document describes the intended MetaMask Agent Skill shape for Sweep Dust. 
 
 - Name: `sweep-dust`
 - Boundary: MetaMask Agent Wallet only
-- Flow: `inventory -> token_selection -> preview -> bounded_consent -> chain_by_chain_execution`
-- Runtime contract: bundled `preflight`, `inventory`, `preview`, `refine`, `consent`, `execute`, and `status` commands
+- Flow: `inventory_scan -> preview -> bounded_consent -> chain_by_chain_execution` (`4`-stage `skill.flow`)
+- Runtime contract: 8 public commands (`preflight`, `--preflight` alias, `inventory`, `preview`, `refine`, `consent`, `execute`, `status`)
 
-The Skill bundles the existing planner/executor as one standalone runtime. It does not require a separately installed server or create a second router, quote engine, custody path, or transaction path. The package has no install hooks and downloads no executable code at runtime.
+The Skill bundles the existing planner/executor as one standalone runtime (`guard-mode-consent-bound`). It does not require a separately installed server or create a second router, quote engine, custody path, or transaction path. The package has no install hooks and downloads no executable code at runtime.
 
-## Existing-wallet BYOK
+## Guard Mode And Encrypted Local BYOK
 
-The local MVP uses exactly one active EVM address from `mm wallet address` in
-encrypted BYOK mode. It is used for inventory, quotes, Preview, and signing;
-`SWEEP_DUST_EXPECTED_BYOK_ADDRESS` is only a local match assertion. Use the
-isolated `SWEEP_DUST_BYOK_MM_HOME` profile and `npm.cmd run agent-wallet:inspect-byok` before a read-only scan. Its normal output shows only a shortened active-address fingerprint; `--summary-only` shows no address. The runtime never accepts a mnemonic, password, browser-wallet address, or raw execution payload from the user/UI/API.
+The standalone Skill supports both **Guard Mode (`server-wallet` + `guard`)** and **Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`)** with `"auto"` detection in `preflight`, and rejects unencrypted BYOK and `beast` mode before Preview/consent consumption or process spawn. On first run, it automatically generates a 32-byte hex `SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY` into an owned, non-symlink `<state-root>/runtime.env` (`0600`) and safely adopts eligible legacy state directories without reading workspace `.env` files.
 
-The BYOK home must differ from the existing Agent Wallet home; initialization
-fails closed instead of selecting, resetting, or overwriting the other profile.
-Wallet credentials are forbidden in the workspace `.env`. The user performs
-initialization locally and removes `MM_MNEMONIC` from the shell afterwards.
-Swap execution is currently fail-closed before spawn until an independently
-signed complete Agent Wallet bundle manifest is available; the runner forwards
-neither `MM_PASSWORD` nor `MM_MNEMONIC` to child processes.
-
-The legacy-named `SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT` value is only
-a static local-BYOK risk acknowledgment that permits this local execution
-boundary; it is not consent for any swap. One exact Preview and a separate,
-short-lived, one-time Preview consent proof remain required; account or route
-drift invalidates both the Preview and its consent.
+The Skill never asks the user to paste a mnemonic, password, private key, or `.env` value in chat, and never writes `MM_PASSWORD` to `runtime.env` or disk. For Encrypted Local BYOK, `execute` reads the local unlock password only via hidden interactive terminal TTY prompt on `stderr` (or volatile in-memory `MM_PASSWORD`) before consuming `consentProof`. For repository/operator setups, `SWEEP_DUST_BYOK_MM_HOME` isolates the BYOK profile from `MM_HOME`.
 
 ## Workflow
 
@@ -95,7 +80,7 @@ The bundled `preview` command returns:
 - `advanced`: redacted operator details, including safe `executionGroups` plus
   `assetPreview` with selected asset rows and blocked reason rows capped for
   chat-sized output plus omitted counts when additional rows are hidden
-- `assets`: ERC-20 and native rows grouped by chain, capped to 50 public rows with `totalCount`, `displayedCount`, `hiddenCount`, and `truncated`; each displayed row has `assetType`, display-only symbol, amount, USD value, executable/blocked status, opaque Preview-specific `selectionId`, safe route, expected/minimum native output, estimated fee, and applied slippage when quoted. The complete selection binding stays only in the encrypted local session.
+- `assets`: ERC-20 and native rows grouped by chain; pre-quote `inventory` displays up to 50 public rows (<32 KB) while quoted `preview` and `refine` include every selected and blocked row through the shared 512-row cap (`totalCount`, `displayedCount`, `hiddenCount`, `truncated: false`); each displayed row has `assetType`, display-only symbol, amount, USD value, executable/blocked status, opaque Preview-specific `selectionId`, safe route, expected/minimum receive output (with `buyDecimals` for ERC-20 targets), estimated fee, and applied slippage when quoted. The complete selection binding stays only in the encrypted local session.
 - `inventoryParity`: optional redacted aggregate inventory coverage summary
 - `consent`: exact bounded consent object
 - `previewIntent`: public expiry and local-session binding marker. The opaque
@@ -150,10 +135,11 @@ Execution consent must bind:
 - execution provider: `metamask-agent-wallet`
 - source chain ids
 - sweep mode: `single-destination` or `per-chain-native`
-- destination chain id and symbol for `single-destination`; omitted for
+- destination chain id and token/symbol for `single-destination`; omitted for
   `per-chain-native`
 - max dust USD per token
-- max gas and fees USD per operation
+- max gas and fees USD per operation and total fee cap (`--max-total-fees-usd`, default `10`, cap `100`)
+- profitability-first default (`allowUneconomicSwaps: false`) unless cleanup mode (`true`) is explicitly selected
 - max slippage; equal to applied slippage in the ordinary flow
 - ordered Agent Wallet quote strategy; empty means provider default
 - gas kept per source chain
@@ -194,16 +180,16 @@ canary is reconciled. None of those steps is authorized by local tests.
 
 ## Demo Flow
 
-1. User selects source chains and either `per-chain-native` or one explicit destination chain.
-2. In the ordinary flow, the user adjusts only token threshold, maximum slippage, and fee budget.
-3. Maximum slippage defaults to `0.5%`, with no higher retry unless the user explicitly selects a higher maximum. The runtime then starts Agent Wallet quoting at `min(0.5%, selected maximum)` and retries at most once at that selected maximum. It supplies gas-kept-on-chain defaults; a different first-attempt slippage exists only in Advanced/Operator settings. Ordinary users do not configure or approve a separate aggregate total cap.
+1. User expresses a sweep request in any of 12+ supported languages (`--intent`, up to 500 chars) or explicit route flags (`per-chain-native` or `single-destination` with explicit destination chain/token). If ambiguous, the agent asks one short clarification question preserving extracted parameters.
+2. In the ordinary flow, the user adjusts only token threshold, maximum slippage, fee budget, and optional cleanup opt-in (`--allow-uneconomic-swaps`, default `false`).
+3. Maximum slippage defaults to `0.5%`, with no higher retry unless the user explicitly selects a higher maximum. The runtime then starts Agent Wallet quoting at `min(0.5%, selected maximum)` with concurrency `4` and retries at most once at that selected maximum. It supplies gas-kept-on-chain defaults; a different first-attempt slippage exists only in Advanced/Operator settings.
 4. Skill calls preview.
 5. Skill shows summary, blocked reason groups, and bounded consent.
 6. User explicitly approves exact consent without retyping the bound fields:
    hashes, wallet addresses, and Preview tokens stay in the local session; the
    runtime issues one Preview-bound five-minute proof and retains only its hash.
-7. Skill submits execute with the runtime-retained preview intent token.
-8. Background worker executes one source chain at a time and reports public job progress with safe completed/failed/remaining chain counters. Pending, broadcasting, and awaiting-MFA states are not success.
+7. Skill submits execute with the runtime-retained preview intent token and `consentProof` (and in Encrypted Local BYOK mode, `execute` prompts via hidden TTY on `stderr` before consuming `consentProof`).
+8. Background/runtime worker executes one source chain at a time and reports safe completed/failed/remaining chain counters. Pending, broadcasting, and awaiting-MFA states are not success; uncompleted Stage-2 target conversions stop as `partially_completed` (`stage2_target_conversion_requires_fresh_preview`).
 9. Terminal status shows received native assets, estimated fees by source chain, completed/failed/skipped asset counts by chain, and bounded failed/skipped reason codes without quote ids, polling ids, transaction hashes, token addresses, raw Agent Wallet output, or calldata.
 
 ## Why Agent Wallet Native

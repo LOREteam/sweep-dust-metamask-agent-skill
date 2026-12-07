@@ -442,6 +442,34 @@ describe("local Preview session store", () => {
     }));
     expect(() => store.save(oversized, 100)).toThrow("malformed");
   });
+
+  it("rejects plaintext session downgrade when an encryption key is configured", () => {
+    const directory = temporaryDirectory();
+    const store = new LocalPreviewSessionStore({
+      directory,
+      encryptionKey: "test-local-preview-session-encryption-key",
+      runtimeBindingHash,
+    });
+    const record = previewSessionRecord();
+    const sessionPath = join(directory, `${previewIntentTokenHash(record.previewIntent.token)}.json`);
+    writeFileSync(sessionPath, JSON.stringify({
+      ...record,
+      plan: {
+        ...record.plan,
+        expectedDestinationAmountRaw: "100",
+        steps: [],
+        policy: {
+          ...record.plan.policy,
+          tokenPermissions: [{
+            ...record.plan.policy.tokenPermissions[0]!,
+            maxAmountRaw: "1",
+          }],
+        },
+      },
+    }), "utf8");
+
+    expect(() => store.read(record.previewIntent.token, 101)).toThrow("integrity check failed");
+  });
 });
 
 function previewSessionRecord(): LocalPreviewSessionRecord {

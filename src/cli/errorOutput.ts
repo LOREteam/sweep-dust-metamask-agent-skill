@@ -1,5 +1,8 @@
 import { SweepDustError } from "../domain/errors.js";
-import { containsUnsafeLogText } from "../security/redaction.js";
+import {
+  containsAgentWalletIdentifierText,
+  containsUnsafeLogText,
+} from "../security/redaction.js";
 
 export interface CliErrorOutput {
   ok: false;
@@ -21,7 +24,7 @@ export function formatCliErrorJson(error: unknown): string {
 
 function sanitizeCliErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (!containsUnsafeLogText(message)) {
+  if (!containsUnsafeLogText(message) && !containsAgentWalletIdentifierText(message)) {
     return message;
   }
   if (error instanceof SweepDustError) {

@@ -4,13 +4,13 @@
 
 This report describes the current local Sweep Dust Agent Wallet MVP: standalone Skill, CLI, local HTTP/UI surfaces, quote pipeline, token-risk gates, local state, recovery contracts, and release packaging.
 
-The current artifact is quote-only. It can prepare a reviewable plan, but Agent Wallet execution authority is not independently verified. Therefore transaction submission is disabled and this report is not a production-readiness certification.
+The repository HTTP/operator artifact remains quote-only until an independently signed complete Agent Wallet authority bundle is verified. The standalone Skill package (`executionMode: "guard-mode-consent-bound"`) supports Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`) via verified `@metamask/agent-wallet` `8.0.0`, while keeping unencrypted BYOK and `beast` blocked. This report is not a production-readiness certification.
 
-The reviewed MetaMask Agent Wallet dependency is exactly CLI `5.2.0`. References to other CLI majors, arbitrary command lookup, untrusted local cache discovery, real-swap demos, or wallet policy fields not supplied by the reviewed typed contract are not current evidence.
+The reviewed MetaMask Agent Wallet dependency is CLI `8.0.0` (`6.0.0` and `6.1.3` remain read-only compatible). References to other CLI majors, arbitrary command lookup, untrusted local cache discovery, real-swap demos, or wallet policy fields not supplied by the reviewed typed contract are not current evidence.
 
 ## Current Trust Boundaries
 
-- `MM_CLI_PATH`, when configured, must be absolute and resolve to the reviewed `@metamask/agent-wallet` `5.2.0` package. Otherwise only the standard reviewed global package location is accepted.
+- `MM_CLI_PATH`, when configured, must be absolute and resolve to the reviewed `@metamask/agent-wallet` `8.0.0` package (or read-only compatible `6.0.0`/`6.1.3`). Otherwise only the standard reviewed global package location is accepted.
 - The ordinary Agent Wallet profile may use `MM_HOME`; existing-wallet BYOK operations use a distinct `SWEEP_DUST_BYOK_MM_HOME` (default `.mm-home-byok`). Direct overlap, canonical overlap, and unverifiable aliases fail closed.
 - MetaMask Agent Wallet is the packaged quote provider. External discovery/risk services may supply bounded evidence only; they cannot supply execution calldata or become an execution fallback.
 - A complete plan sets quote-plan readiness only. `executionAuthorityVerified` and `submissionReady` remain false while the independently signed complete Agent Wallet authority bundle is unavailable.
@@ -51,11 +51,10 @@ No pass/fail result or test count is asserted here. Local green checks prove onl
 
 ## Execution-Authority Boundary
 
-- Current package and release manifests must declare `executionMode: "quote-only"` and `requiresExternalAgentWalletAuthority: true`.
+- Current package and release manifests must declare `executionMode: "guard-mode-consent-bound"` and `requiresExternalAgentWalletAuthority: true`.
 - Current status/provider/Skill summaries must distinguish `quotePlanReady` from `executionAuthorityVerified` and `submissionReady`.
-- No test, build, structural release check, package signature, Preview, consent token, wallet login, or local acknowledgement can substitute for independently verified Agent Wallet execution authority.
-- Until authority is verified, all submission paths must stop before process spawn. A future authority integration must revalidate the exact CLI/package identity and bound account immediately before any spawn or wallet-changing call.
-- Future execution must use only the reviewed opaque quote handle after a fresh exact review and bounded consent. Expiry or binding drift requires a new quote and new consent.
+- In the repository HTTP surface, no test, build, structural release check, package signature, Preview, consent token, wallet login, or local acknowledgement can substitute for independently verified Agent Wallet execution authority, so repository HTTP submission paths stop before process spawn while authority is unverified. In the standalone Skill runtime, `verified-installed-cli` provenance requires exact canonical non-symlink `@metamask/agent-wallet@8.0.0` and revalidates the CLI package and bound account immediately before any spawn.
+- Execution must use only the reviewed opaque quote handle after a fresh exact review and bounded consent (never auto-executing Stage-2 target conversions; incomplete Stage-2 conversions stop as `partially_completed` with `stage2_target_conversion_requires_fresh_preview`). Future execution requires a fresh exact review and bounded consent; expiry or binding drift requires a new quote and new consent.
 - `awaiting_mfa`, `pending`, and `broadcasted` are non-terminal. Only confirmed terminal status may be reported as completed.
 
 ## Process, Privacy, And API Controls

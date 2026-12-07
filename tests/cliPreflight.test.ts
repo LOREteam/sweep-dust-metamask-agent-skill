@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { buildCliPreflight, cliPreflightExitCode, formatCliPreflightSummaryOnlyReport } from "../src/cli/preflight.js";
 import { agentWalletExecutionAuthorityBlocker } from "../src/agentWallet/executionAuthority.js";
@@ -944,6 +944,100 @@ describe("buildCliPreflight", () => {
     expect(JSON.stringify(result)).not.toContain("relay-secret");
   });
 
+  it("passes explicit input.env to agentWalletExecutionAuthority in skill-bundled mode", async () => {
+    const cliRoot = mkdtempSync(join(tmpdir(), "sweep-preflight-skill-cli-"));
+    const packageRoot = join(cliRoot, "node_modules", "@metamask", "agent-wallet");
+    const entryPoint = join(packageRoot, "dist", "index.js");
+    mkdirSync(dirname(entryPoint), { recursive: true });
+    writeFileSync(
+      join(packageRoot, "package.json"),
+      JSON.stringify({ name: "@metamask/agent-wallet", version: "8.0.0" }),
+      "utf8",
+    );
+    writeFileSync(entryPoint, "module.exports = {};\n", "utf8");
+
+    const result = await buildCliPreflight({
+      agentWallet: readyAgentWallet(),
+      jobStore: new InMemorySweepJobStore(() => 1_000),
+      env: {
+        MM_CLI_PATH: entryPoint,
+        SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        SWEEP_DUST_STORAGE_KIND: "sqlite",
+        SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY: "local-state-test-key-123",
+      },
+      nowUnixSeconds: 1_460,
+      tokenRegistrySignatureVerified: true,
+    });
+
+    expect(result.ready).toBe(true);
+    expect(result.blockers).toEqual([]);
+  });
+
+  it("falls back to on-disk mnemonic.json when init show omits mnemonicEncrypted", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sweep-preflight-byok-disk-"));
+    const byokHome = join(root, "byok");
+    mkdirSync(join(byokHome, ".metamask"), { recursive: true });
+    writeFileSync(
+      join(byokHome, ".metamask", "mnemonic.json"),
+      JSON.stringify({ data: { encrypted: true } }),
+      "utf8",
+    );
+
+    const passed = await buildCliPreflight({
+      agentWallet: {
+        ...readyAgentWallet(),
+        initShow: async () => "walletMode: byok\ntradingMode:\n",
+      },
+      jobStore: new InMemorySweepJobStore(() => 1_000),
+      env: {
+        SWEEP_DUST_STORAGE_KIND: "sqlite",
+        SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY: "local-state-test-key-123",
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+        SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT: "I_UNDERSTAND_LOCAL_BYOK_IS_NOT_GUARD_MODE",
+        SWEEP_DUST_BYOK_MM_HOME: byokHome,
+        MM_PASSWORD: "local-byok-password",
+      },
+      nowUnixSeconds: 1_470,
+      tokenRegistrySignatureVerified: true,
+    });
+
+    expect(passed.checks).toContainEqual(expect.objectContaining({
+      id: "agent-wallet",
+      status: "pass",
+    }));
+
+    writeFileSync(
+      join(byokHome, ".metamask", "mnemonic.json"),
+      JSON.stringify({ data: { encrypted: "false" } }),
+      "utf8",
+    );
+    const blocked = await buildCliPreflight({
+      agentWallet: {
+        ...readyAgentWallet(),
+        initShow: async () => "walletMode: byok\ntradingMode:\n",
+      },
+      jobStore: new InMemorySweepJobStore(() => 1_000),
+      env: {
+        SWEEP_DUST_STORAGE_KIND: "sqlite",
+        SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY: "local-state-test-key-123",
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+        SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT: "I_UNDERSTAND_LOCAL_BYOK_IS_NOT_GUARD_MODE",
+        SWEEP_DUST_BYOK_MM_HOME: byokHome,
+        MM_PASSWORD: "local-byok-password",
+      },
+      nowUnixSeconds: 1_471,
+      tokenRegistrySignatureVerified: true,
+    });
+
+    expect(blocked.checks).toContainEqual(expect.objectContaining({
+      id: "agent-wallet",
+      status: "block",
+      blockers: expect.arrayContaining([
+        "Sweep Dust execution requires an encrypted BYOK mnemonic",
+      ]),
+    }));
+  });
 });
 
 function readyAgentWallet() {

@@ -39,7 +39,7 @@ export class FileStatusStore implements StatusStore {
   ) {
     assertOwnedDedicatedStoreFilePath(filePath);
     hardenPrivateLocalPath(dirname(filePath), "directory");
-    for (const event of readAuditEvents(filePath)) {
+    for (const event of readAuditEvents(filePath, undefined, localStateOptions)) {
       const events = this.eventsBySweepId.get(event.sweepId) ?? [];
       if (events.length >= maxAuditEventsPerSweep) {
         throw new Error("Sweep audit event limit exceeded");
@@ -206,7 +206,7 @@ function parseJsonlAuditPayload(line: string, localStateOptions: LocalStateOptio
 
 function jsonlPayloadOptions(localStateOptions: LocalStateOptions) {
   return {
-    ...(localStateOptions.encryptionKey ? { encryptionKey: localStateOptions.encryptionKey } : {}),
+    ...(localStateOptions.encryptionKey !== undefined ? { encryptionKey: localStateOptions.encryptionKey } : {}),
     format: jsonlAuditPayloadFormat,
     missingKeyMessage: jsonlPayloadMissingKeyMessage,
     wrongKeyMessage: jsonlPayloadWrongKeyMessage,

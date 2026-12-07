@@ -1,28 +1,56 @@
 {
   "schemaVersion": 1,
   "runtime": "local-skill-bundle",
+  "executionMode": "guard-mode-execution",
   "installTimeExecution": false,
   "dynamicDownloads": false,
   "telemetry": false,
   "remoteSweepService": false,
   "filesystem": {
     "read": [
+      "skill:runtime/sweep-dust-runtime.mjs",
+      "skill:runtime/runtime-manifest.json",
       "skill:config/token-registry.json",
       "skill:config/token-registry.json.sig.json",
-      "skill:config/token-registry-public.pem"
+      "skill:config/token-registry-public.pem",
+      "skill-state:runtime.env",
+      "skill-state:SweepDust/**"
     ],
     "write": [
-      "user-app-data:SweepDust/**"
+      "user-app-data:SweepDust/**",
+      "xdg-state:sweep-dust/**",
+      "skill-state:runtime.env"
     ]
+  },
+  "environment": {
+    "read": [
+      "SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE",
+      "SWEEP_DUST_HOME",
+      "SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY",
+      "SWEEP_DUST_PREVIEW_INTENT_SECRET",
+      "MM_CLI_PATH",
+      "MM_HOME"
+    ],
+    "volatileInMemoryOnly": [
+      "MM_PASSWORD"
+    ],
+    "stripChildEnv": true
   },
   "network": {
     "metamaskAgentWallet": [
-      "status",
-      "inventory",
-      "quote",
-      "execute",
-      "request-status"
+      "auth-status",
+      "init-show",
+      "wallet-address",
+      "wallet-balance",
+      "token-assets",
+      "chains-list",
+      "swap-quote",
+      "swap-execute",
+      "request-watch",
+      "swap-status"
     ],
+    "publicEvmRpc": "curated-same-chain-readonly-metadata-and-balance",
+    "coingeckoNativePrice": "curated-mainnet-native-usd-readonly",
     "externalEvidence": "explicit-read-only-consent",
     "externalComparisonProviders": false,
     "thirdPartyExecution": false
@@ -31,6 +59,7 @@
     "rawSigning": false,
     "rawCalldata": false,
     "rawTransactionRequests": false,
+    "guardModeOrEncryptedByok": true,
     "quoteHandleExecution": "fresh-exact-consent"
   },
   "publicOutputProhibitions": [

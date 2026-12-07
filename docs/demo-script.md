@@ -10,10 +10,10 @@ Show the current Sweep Dust reference build as a private, local, quote-only plan
 
 ## Current Boundary
 
-- The reviewed CLI contract is exactly MetaMask Agent Wallet CLI `5.2.0`.
+- The reviewed CLI contract is MetaMask Agent Wallet CLI `8.0.0` (`6.0.0`/`6.1.3` read-only compatible).
 - The existing-wallet BYOK profile is isolated with `SWEEP_DUST_BYOK_MM_HOME`; it must not resolve to the same directory as the operator's ordinary `MM_HOME`.
 - `quotePlanReady` means that a complete plan is available for review. It does not mean a transaction can be submitted.
-- `executionAuthorityVerified` and `submissionReady` remain `false` in the current quote-only build.
+- In the repository HTTP/UI quote-only build, `executionAuthorityVerified` and `submissionReady` remain `false`. (In the standalone Skill package `guard-mode-consent-bound`, Guard Mode and Encrypted Local BYOK require fresh Preview + explicit `consent` + `consentProof`, with hidden terminal password entry on `execute`, never in chat.)
 - Do not call an execute endpoint or `mm swap execute` during this demo. A future executable build would require an independently verified authority plus a fresh quote, exact review, and fresh bounded consent.
 
 ## Pre-Demo Verification
@@ -37,7 +37,7 @@ $env:MM_HOME=(Join-Path (Get-Location) '.mm-home')
 $env:SWEEP_DUST_BYOK_MM_HOME=(Join-Path (Get-Location) '.mm-home-byok')
 ```
 
-If `MM_CLI_PATH` is set, it must be an absolute path that resolves to the reviewed `@metamask/agent-wallet` `5.2.0` package. Otherwise the runtime accepts only the standard reviewed global package location; it does not trust arbitrary `PATH` shims or workspace cache discovery.
+If `MM_CLI_PATH` is set, it must be an absolute path that resolves to the reviewed `@metamask/agent-wallet` `8.0.0` package (`6.0.0`/`6.1.3` read-only compatible). Otherwise the runtime accepts only the standard reviewed global package location; it does not trust arbitrary `PATH` shims or workspace cache discovery.
 
 Optional live-readonly verification is allowed only when the operator intentionally authorizes real balance and quote reads:
 

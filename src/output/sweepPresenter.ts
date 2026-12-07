@@ -2,6 +2,7 @@ import type { GuardModePolicyNotice } from "../guard/guardPolicy.js";
 import type {
   AdmissionVerdict,
   BalanceScanCoverage,
+  HexAddress,
   NormalizedQuote,
   SkipReason,
   SweepPlan,
@@ -77,7 +78,7 @@ export interface SweepPreviewPolicyScope {
   sourceChainIds: number[];
   nativeGasFundingChainIds: number[];
   destinationChainId?: number;
-  destinationToken?: "native";
+  destinationToken?: HexAddress | "native";
   destinationSymbol?: string;
   executableProvider: NormalizedQuote["provider"];
   quoteStrategy: AgentWalletQuoteStrategy;
@@ -102,6 +103,7 @@ export interface SweepPreviewStep {
   sellAmountHuman: string;
   estimatedUsdValue: string;
   buySymbol: string;
+  buyDecimals?: number;
   expectedBuyAmountRaw: string;
   minBuyAmountRaw: string;
   estimatedFeesUsd: string;
@@ -281,9 +283,9 @@ function previewPolicyScope(plan: SweepPlan): SweepPreviewPolicyScope {
     : sweepMode === "per-chain-native"
       ? [...plan.policy.sourceChainIds]
       : [explicitPlanDestinationChainId(plan), ...plan.policy.sourceChainIds];
-  const destinationFields = sweepMode === "per-chain-native" ? {} : {
+  const destinationFields = plan.policy.sweepMode === "per-chain-native" ? {} : {
     destinationChainId: explicitPlanDestinationChainId(plan),
-    destinationToken: "native" as const,
+    destinationToken: plan.policy.destinationAsset,
     destinationSymbol: explicitPlanDestinationSymbol(plan),
   };
 
@@ -363,6 +365,7 @@ function previewStep(step: SweepStep, includeRaw: boolean): SweepPreviewStep {
     sellAmountHuman: step.quote.sellAmountHuman,
     estimatedUsdValue: stepEstimatedUsdValue(step),
     buySymbol: step.quote.buySymbol,
+    ...(step.quote.buyDecimals !== undefined ? { buyDecimals: step.quote.buyDecimals } : {}),
     expectedBuyAmountRaw: step.quote.valueRaw.toString(),
     minBuyAmountRaw: step.quote.minBuyAmountRaw.toString(),
     estimatedFeesUsd: step.quote.estimatedFeesUsd,

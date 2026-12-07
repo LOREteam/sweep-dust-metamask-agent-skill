@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type { TokenRegistryMetadata } from "../config/tokenRegistry.js";
+import { isBoundedUnsignedDecimalString } from "../domain/decimal.js";
 import { SweepDustError } from "../domain/errors.js";
 import type { SweepPlan } from "../domain/types.js";
 import { validateExecutableSweepPlan } from "../executor/executionPlanValidator.js";
 import type { ExecutionPlanValidationCheck } from "../executor/executionPlanValidator.js";
+import { buildGuardModePolicyNotice, type GuardModePolicyNotice } from "../guard/guardPolicy.js";
 import { buildSweepPreview, type SweepPreview } from "../output/sweepPresenter.js";
 import { previewHash } from "./previewIntent.js";
 
@@ -234,6 +236,11 @@ function evaluatePlanPreviewBinding(
     checks.push({ id: "planPreviewBinding", status: "not_applicable" });
     return;
   }
+  if (!isGuardModePolicyBoundToPlan(input.plan.policy, input.preview.guardModePolicy)) {
+    checks.push({ id: "planPreviewBinding", status: "block" });
+    reasonCodes.push("execution_plan_preview_mismatch");
+    return;
+  }
   const expectedPreview = buildSweepPreview(input.plan, {
     includeRaw: false,
     guardModePolicyNotice: input.preview.guardModePolicy,
@@ -245,6 +252,38 @@ function evaluatePlanPreviewBinding(
     return;
   }
   checks.push({ id: "planPreviewBinding", status: "pass" });
+}
+
+export function isGuardModePolicyBoundToPlan(
+  policy: SweepPlan["policy"],
+  guardModePolicy: GuardModePolicyNotice | undefined,
+): boolean {
+  if (!guardModePolicy) {
+    return false;
+  }
+  if (
+    !isBoundedUnsignedDecimalString(policy.maxTotalSweepUsd) ||
+    !isBoundedUnsignedDecimalString(policy.maxGasAndFeesUsd) ||
+    !Number.isSafeInteger(policy.expiry?.validAfterUnixSeconds) ||
+    !Number.isSafeInteger(policy.expiry?.validUntilUnixSeconds) ||
+    policy.expiry.validUntilUnixSeconds <= policy.expiry.validAfterUnixSeconds
+  ) {
+    return false;
+  }
+  const policyTtlSeconds = policy.expiry.validUntilUnixSeconds - policy.expiry.validAfterUnixSeconds;
+  const expectedNotice = buildGuardModePolicyNotice({
+    userAccount: policy.userAccount,
+    sourceChainIds: policy.sourceChainIds,
+    maxDustUsdPerToken: "0",
+    minNetProfitUsd: policy.minNetProfitUsd,
+    maxTotalSweepUsd: policy.maxTotalSweepUsd,
+    maxGasAndFeesUsd: policy.maxGasAndFeesUsd,
+    policyTtlSeconds,
+    expiryUnixSeconds: policy.expiry.validUntilUnixSeconds,
+    bridgingAllowed: policy.sweepMode !== "per-chain-native",
+    riskMode: "safe-only",
+  });
+  return isDeepStrictEqual(guardModePolicy, expectedNotice);
 }
 
 function executionPlanReasonCode(error: unknown): SweepReasoningGateReasonCode {

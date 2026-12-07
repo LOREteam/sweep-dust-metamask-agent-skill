@@ -72,6 +72,7 @@ export function validateExecutableSweepPlan(
   const tokenAssetKeys = new Set<string>();
   const gasTopUpTargetChainIds = new Set<number>();
   const nativeBridgeSourceChainIds = new Set<number>();
+  let totalEstimatedFeesUsd = "0";
 
   for (const step of plan.steps) {
     assert(isRecord(step), "Executable plan step shape is invalid");
@@ -90,6 +91,7 @@ export function validateExecutableSweepPlan(
       compareDecimalStrings(step.quote.estimatedFeesUsd, plan.policy.maxGasAndFeesUsd) <= 0,
       "Executable step exceeds the policy per-operation gas and fee USD cap",
     );
+    totalEstimatedFeesUsd = addDecimalStrings(totalEstimatedFeesUsd, step.quote.estimatedFeesUsd);
     if (step.type === "swap" || step.type === "bridge") {
       assertPositiveStepNetValue(
         step.balance.usdValue,
@@ -132,6 +134,13 @@ export function validateExecutableSweepPlan(
     }
 
     validateNativeRouteStep(step, plan);
+  }
+
+  if (plan.policy.maxTotalFeesUsd !== undefined) {
+    assert(
+      compareDecimalStrings(totalEstimatedFeesUsd, plan.policy.maxTotalFeesUsd) <= 0,
+      "Executable plan exceeds the policy batch fee USD cap",
+    );
   }
 
   validateSourceNativeConsolidation(plan);
@@ -556,6 +565,15 @@ function validateSwapStep(
     validateSourceChainNativeSwapQuote(step);
   } else {
     assert(step.routeRole === undefined, "Swap route role is invalid");
+    if (
+      plan.policy.destinationAsset !== "native" &&
+      step.chainId === plan.policy.destinationChainId
+    ) {
+      assert(
+        !sameAddress(step.balance.token, plan.policy.destinationAsset),
+        "Executable swap destination token cannot match the source token on the destination chain",
+      );
+    }
     validateDestinationQuote(step.quote, plan);
   }
 }
@@ -604,6 +622,10 @@ function validateNativeRouteStep(
     );
   } else {
     assert(plan.policy.sweepMode !== "per-chain-native", "Per-chain native sweep must not include native bridge steps");
+    assert(
+      plan.policy.destinationAsset === "native",
+      "Native surplus bridge destination token requires a native destination asset",
+    );
     assert(
       step.routeRole === undefined || step.routeRole === "source_native_consolidation",
       "Native bridge route role is invalid",
@@ -690,6 +712,9 @@ function validatePolicyEnvelope(policy: SweepPlan["policy"]): void {
   assert(Array.isArray(policy.bridgePermissions) && policy.bridgePermissions.length <= 128, "Executable sweep bridge permissions are invalid");
   assert(isBoundedUnsignedDecimalString(policy.maxTotalSweepUsd), "Executable sweep selected preview value is invalid");
   assert(isBoundedUnsignedDecimalString(policy.maxGasAndFeesUsd), "Executable sweep fee cap is invalid");
+  if (policy.maxTotalFeesUsd !== undefined) {
+    assert(isBoundedUnsignedDecimalString(policy.maxTotalFeesUsd), "Executable sweep batch fee cap is invalid");
+  }
   assert(isBoundedUnsignedDecimalString(policy.minNetProfitUsd), "Executable sweep minimum net value is invalid");
   assert(isAgentWalletQuoteStrategy(policy.quoteStrategy ?? []), "Executable sweep quote strategy is invalid");
   assert(isRecord(policy.expiry), "Executable sweep policy expiry is invalid");
@@ -856,7 +881,7 @@ function executionPlanValidationCheck(message: string): ExecutionPlanValidationC
   if (message.includes("Execute binding")) {
     return "execute_binding";
   }
-  if (message.includes("gas and fee USD cap")) {
+  if (message.includes("gas and fee USD cap") || message.includes("batch fee USD cap")) {
     return "fee_cap";
   }
   if (message.includes("net value")) {

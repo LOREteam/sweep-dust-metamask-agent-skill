@@ -1,5 +1,6 @@
 import { SUPPORTED_CHAINS } from "../config/chains.js";
 import { DEFAULT_MAX_SLIPPAGE_PERCENT } from "../config/slippage.js";
+import { maxPreviewNaturalIntentLength } from "../intent/naturalPreviewIntent.js";
 function escapeAttribute(value: string): string {
     return value
         .replaceAll("&", "&amp;")
@@ -122,7 +123,7 @@ export const frontendHtml = `<!doctype html>
 
             <label class="intent-field" data-describe-control>
               Sweep intent
-              <input name="intent" maxlength="280" placeholder="Swap dust to native tokens, or collect into a chosen chain">
+              <input name="intent" maxlength="${maxPreviewNaturalIntentLength}" placeholder="Swap dust to native tokens, or collect into a chosen chain">
             </label>
 
             <fieldset class="chain-field sweep-mode-field" data-manual-control>

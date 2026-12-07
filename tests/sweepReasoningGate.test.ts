@@ -3,9 +3,13 @@ import { describe, expect, it } from "vitest";
 import type { TokenRegistryMetadata } from "../src/config/tokenRegistry.js";
 import type { SweepPlan } from "../src/domain/types.js";
 import { SweepDustError } from "../src/domain/errors.js";
+import { buildGuardModePolicyNotice } from "../src/guard/guardPolicy.js";
+import { buildSweepPreview } from "../src/output/sweepPresenter.js";
+import { previewHash as computePreviewHash } from "../src/security/previewIntent.js";
 import {
   assertSweepReasoningGate,
   evaluateSweepReasoningGate,
+  isGuardModePolicyBoundToPlan,
 } from "../src/security/sweepReasoningGate.js";
 
 const previewHash = "a".repeat(64);
@@ -186,6 +190,53 @@ describe("sweep reasoning gate", () => {
     expect(decision).toMatchObject({
       verdict: "BLOCK",
       reasonCodes: ["execution_quote_gas_economics_invalid"],
+    });
+  });
+
+  it("blocks tampered preview.guardModePolicy that drifts from plan.policy even when previewHash matches", () => {
+    const plan = expiredSweepPlan();
+    plan.settingsHash = "c".repeat(64);
+    plan.steps[0]!.quote.expiresAtUnixSeconds = 1_100;
+    const validNotice = buildGuardModePolicyNotice({
+      userAccount: plan.policy.userAccount,
+      sourceChainIds: plan.policy.sourceChainIds,
+      maxDustUsdPerToken: "1",
+      minNetProfitUsd: plan.policy.minNetProfitUsd,
+      maxTotalSweepUsd: plan.policy.maxTotalSweepUsd,
+      maxGasAndFeesUsd: plan.policy.maxGasAndFeesUsd,
+      policyTtlSeconds: 200,
+      expiryUnixSeconds: plan.policy.expiry.validUntilUnixSeconds,
+      bridgingAllowed: true,
+      riskMode: "safe-only",
+    });
+    expect(isGuardModePolicyBoundToPlan(plan.policy, validNotice)).toBe(true);
+
+    const tamperedPreview = buildSweepPreview(plan, {
+      includeRaw: false,
+      guardModePolicyNotice: {
+        ...validNotice,
+        recommendedOutflowLimitUsd: "999999",
+      },
+    });
+    expect(isGuardModePolicyBoundToPlan(plan.policy, tamperedPreview.guardModePolicy)).toBe(false);
+
+    const decision = evaluateSweepReasoningGate({
+      expectedPreviewHash: computePreviewHash(tamperedPreview),
+      preview: tamperedPreview,
+      plan,
+      tokenRegistryHash: registryHash,
+      tokenRegistryMetadata: registryMetadata,
+      settingsHash: "c".repeat(64),
+      nowUnixSeconds: 1_000,
+    });
+
+    expect(decision).toMatchObject({
+      verdict: "BLOCK",
+      reasonCodes: ["execution_plan_preview_mismatch"],
+    });
+    expect(decision.checks.find((check) => check.id === "planPreviewBinding")).toEqual({
+      id: "planPreviewBinding",
+      status: "block",
     });
   });
 });

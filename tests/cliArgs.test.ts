@@ -332,7 +332,8 @@ describe("parseCliOptions", () => {
       minNetProfitUsd: "0",
       maxTotalSweepUsd: "10000",
       maxGasAndFeesUsd: "1",
-      allowUneconomicSwaps: true,
+      maxTotalFeesUsd: "10",
+      allowUneconomicSwaps: false,
       nativeGasReserveUsd: "0.50",
       slippagePercent: "0.5",
       maxSlippagePercent: "0.5",
@@ -1028,5 +1029,67 @@ describe("assertExecutionConsent", () => {
     ], {});
 
     expect(() => assertExecutionConsent(options)).not.toThrow();
+  });
+
+  it("supports --destination-token and --max-total-fees-usd with bounds", () => {
+    const erc20Options = parseCliOptions([
+      "node",
+      "src/index.ts",
+      ...singleDestinationMode,
+      "--source-chains",
+      "8453",
+      "--destination-chain",
+      "8453",
+      "--destination-token",
+      "0x833589FCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "--max-total-fees-usd",
+      "25",
+    ], {});
+    expect(erc20Options.destinationToken).toBe("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913");
+    expect(erc20Options.maxTotalFeesUsd).toBe("25");
+    expect(cliPipelineSettings(erc20Options)).toMatchObject({
+      destinationToken: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+      maxTotalFeesUsd: "25",
+    });
+
+    const nativeSentinel = parseCliOptions([
+      "node",
+      "src/index.ts",
+      ...singleDestinationMode,
+      "--source-chains",
+      "8453",
+      "--destination-chain",
+      "8453",
+      "--destination-token",
+      "0xEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+      "--destination-symbol",
+      "ETH",
+    ], {});
+    expect(nativeSentinel.destinationToken).toBe("native");
+
+    expect(() => parseCliOptions([
+      "node",
+      "src/index.ts",
+      ...singleDestinationMode,
+      "--source-chains",
+      "8453",
+      "--destination-chain",
+      "8453",
+      "--destination-symbol",
+      "ETH",
+      "--max-total-fees-usd",
+      "100.01",
+    ], {})).toThrow(/safety ceiling/u);
+
+    expect(() => parseCliOptions([
+      "node",
+      "src/index.ts",
+      "--sweep-mode",
+      "per-chain-native",
+      "--source-chains",
+      "8453",
+      "--destination-token",
+      "USDC",
+    ], {})).toThrow(/destination CLI settings/u);
   });
 });

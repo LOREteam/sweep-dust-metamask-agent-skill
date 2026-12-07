@@ -82,7 +82,7 @@ export function parseTransactionHashes(swapStatusOutput: string): HexData[] {
   }
   const hashes: HexData[] = [];
   for (const match of swapStatusOutput.matchAll(
-    /\b(?:txHash|transactionHash):[ \t]*(0x[0-9a-fA-F]{64})\b/g,
+    /\b(?:txHash|transactionHash|hash):[ \t]*(0x[0-9a-fA-F]{64})\b/g,
   )) {
     hashes.push(match[1] as HexData);
   }

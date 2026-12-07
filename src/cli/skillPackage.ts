@@ -38,12 +38,12 @@ export const SKILL_PACKAGE_FILES = [
 ] as const;
 const maxSkillPackageFileBytes = 64 * 1024 * 1024;
 const maxSkillPackageMetadataBytes = 4 * 1024 * 1024;
-const quoteOnlyDocumentationRequirements = [
+const guardModeDocumentationRequirements = [
   {
     path: "skills/sweep-dust/SKILL.md",
     markers: [
-      "Current package capability: `quote-only`",
-      "`agent_wallet_execution_authority` blocker",
+      "Guard Mode (`server-wallet` + `guard`)",
+      "Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`)",
       "An expired quote always requires a fresh Preview",
       "prior consent never carries over",
     ],
@@ -51,28 +51,32 @@ const quoteOnlyDocumentationRequirements = [
   {
     path: "skills/sweep-dust/references/contract.md",
     markers: [
-      "Current package capability: `quote-only`",
-      "does not currently authorize or submit swaps",
-      "execution-authority blocker before local Preview/consent consumption",
+      "Guard Mode (`server-wallet` + `guard`)",
+      "Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`)",
+      "fresh exact consent",
       "Prior consent never carries over",
     ],
   },
   {
     path: "skills/sweep-dust/workflows/sweep.md",
     markers: [
-      "current packaged workflow is `quote-only`",
-      "does not request consent, forward a password, wait for MFA, or submit a swap",
-      "bounded `agent_wallet_execution_authority` blocker",
+      "Guard Mode (`server-wallet` + `guard`)",
+      "Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`)",
+      "fresh exact consent",
       "Prior approval or consent never carries over",
     ],
   },
 ] as const;
-const staleActiveExecutionClaims = [
-  "forwards the runtime password",
-  "only passes its runtime unlock to reviewed swap execute",
-  "user completes MetaMask Guard Mode/MFA",
-  "The runtime waits for Guard Mode/MFA by default",
-  "After explicit approval and successful `consent`, run",
+const forbiddenUnsafeExecutionClaims: readonly RegExp[] = [
+  /Current package capability:\s*`quote-only`/i,
+  /current packaged workflow is\s*`quote-only`/i,
+  /does not currently authorize or submit swaps/i,
+  /does not request consent,\s*forward a password,\s*wait for MFA,\s*or submit a swap/i,
+  /The runtime waits for Guard Mode\/MFA by default/i,
+  /paste\s+(?:your\s+|the\s+|raw\s+)?(?:password|mnemonic|private key|seed phrase)\s+(?:into|in)\s+chat/i,
+  /store\s+`?MM_PASSWORD`?\s+(?:in|on|to)\s+`?(?:runtime\.env|\.env|disk)`?/i,
+  /allows?\s+(?:unencrypted\s+BYOK|beast(?:\s+mode)?)\s+(?:execution|swaps?)/i,
+  /auto-?executes?\s+Stage-2/i,
 ] as const;
 
 export interface SkillPackageInput {
@@ -180,17 +184,18 @@ export function verifySkillPackage(input: {
       status: "fail",
       message: "Skill package manifest differs from the reviewed standalone Skill file allowlist.",
     };
-  const quoteOnlyDocumentationCheck = verifyQuoteOnlyDocumentationContract(input.packageDir);
-  const checks = [...base.checks, exactCheck, quoteOnlyDocumentationCheck];
+  const guardModeDocumentationCheck = verifyGuardModeDocumentationContract(input.packageDir);
+  const checks = [...base.checks, exactCheck, guardModeDocumentationCheck];
   return { ...base, ok: checks.every((check) => check.status === "pass"), checks };
 }
 
 export function runSkillPackageCli(input: SkillPackageCliInput = {}): string {
   const argv = input.argv ?? process.argv.slice(2);
   const env = input.env ?? process.env;
-  const rootDir = readArg(argv, "--root") ?? input.rootDir ?? ".";
-  const outputDir = readArg(argv, "--out") ?? input.outputDir ?? ".release";
-  const rawTimestamp = readArg(argv, "--generated-at-unix-seconds") ?? env["SOURCE_DATE_EPOCH"];
+  const parsedArgs = parseFlagPairs(argv, ["--root", "--out", "--generated-at-unix-seconds"], "Skill package build");
+  const rootDir = parsedArgs.get("--root") ?? input.rootDir ?? ".";
+  const outputDir = parsedArgs.get("--out") ?? input.outputDir ?? ".release";
+  const rawTimestamp = parsedArgs.get("--generated-at-unix-seconds") ?? env["SOURCE_DATE_EPOCH"];
   const generatedAtUnixSeconds = input.generatedAtUnixSeconds ?? parseTimestamp(rawTimestamp);
   const packageInput: SkillPackageInput = { rootDir, outputDir };
   if (generatedAtUnixSeconds !== undefined) {
@@ -201,11 +206,17 @@ export function runSkillPackageCli(input: SkillPackageCliInput = {}): string {
 
 export function runSkillPackageVerifyCli(input: { argv?: string[] } = {}): string {
   const argv = input.argv ?? process.argv.slice(2);
-  const packageDir = readArg(argv, "--package") ?? readArg(argv, "--bundle") ?? argv[0];
+  const parsedArgs = parseFlagPairs(argv, ["--package", "--bundle", "--root"], "Skill package verification");
+  const packageFlag = parsedArgs.get("--package");
+  const bundleFlag = parsedArgs.get("--bundle");
+  if (packageFlag && bundleFlag) {
+    throw new Error("Skill package verification accepts --package or --bundle, not both");
+  }
+  const packageDir = packageFlag ?? bundleFlag;
   if (!packageDir) {
     throw new Error("Skill package verification requires --package <path>");
   }
-  const reviewedRootDir = readArg(argv, "--root");
+  const reviewedRootDir = parsedArgs.get("--root");
   return `${JSON.stringify(verifySkillPackage({
     packageDir,
     ...(reviewedRootDir ? { reviewedRootDir } : {}),
@@ -274,20 +285,20 @@ function readManifestPaths(path: string): string[] {
   }
 }
 
-function verifyQuoteOnlyDocumentationContract(packageDir: string): ReleaseBundleVerifyCheck {
+function verifyGuardModeDocumentationContract(packageDir: string): ReleaseBundleVerifyCheck {
   const manifestPath = join(packageDir, "release-manifest.json");
-  if (readManifestExecutionMode(manifestPath) !== "quote-only") {
+  if (readManifestExecutionMode(manifestPath) !== releaseArtifactExecutionMode) {
     return {
-      id: "skill-package-quote-only-doc-contract",
+      id: "skill-package-guard-mode-doc-contract",
       status: "fail",
-      message: "Standalone Skill package manifest must declare the reviewed quote-only capability.",
+      message: "Standalone Skill package manifest must declare guard-mode-consent-bound execution.",
     };
   }
 
   try {
     const missing: string[] = [];
-    const stale: string[] = [];
-    for (const requirement of quoteOnlyDocumentationRequirements) {
+    const unsafe: string[] = [];
+    for (const requirement of guardModeDocumentationRequirements) {
       const content = readBoundedUtf8File(join(packageDir, requirement.path), {
         maxBytes: maxSkillPackageMetadataBytes,
         description: "Skill package documentation",
@@ -297,31 +308,31 @@ function verifyQuoteOnlyDocumentationContract(packageDir: string): ReleaseBundle
           missing.push(`${requirement.path}:${marker}`);
         }
       }
-      for (const claim of staleActiveExecutionClaims) {
-        if (content.includes(claim)) {
-          stale.push(`${requirement.path}:${claim}`);
+      for (const pattern of forbiddenUnsafeExecutionClaims) {
+        if (pattern.test(content)) {
+          unsafe.push(`${requirement.path}:${pattern.source}`);
         }
       }
     }
-    if (missing.length > 0 || stale.length > 0) {
+    if (missing.length > 0 || unsafe.length > 0) {
       return {
-        id: "skill-package-quote-only-doc-contract",
+        id: "skill-package-guard-mode-doc-contract",
         status: "fail",
-        message: "Quote-only Skill documentation is missing required stop-boundary language or advertises active execution.",
+        message: "Guard Mode Skill documentation is missing required safety markers or contains unsafe execution claims.",
       };
     }
   } catch {
     return {
-      id: "skill-package-quote-only-doc-contract",
+      id: "skill-package-guard-mode-doc-contract",
       status: "fail",
-      message: "Quote-only Skill documentation could not be read safely.",
+      message: "Guard Mode Skill documentation could not be read safely.",
     };
   }
 
   return {
-    id: "skill-package-quote-only-doc-contract",
+    id: "skill-package-guard-mode-doc-contract",
     status: "pass",
-    message: "Skill documentation truthfully limits the current package to Preview and refinement.",
+    message: "Skill documentation enforces Guard Mode and Encrypted Local BYOK consent-bound execution.",
   };
 }
 
@@ -354,16 +365,25 @@ function readPackageVersion(path: string): string {
   throw new Error("package.json must contain a package version before Skill packaging");
 }
 
-function readArg(argv: string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  if (index === -1) {
-    return undefined;
+function parseFlagPairs(
+  argv: string[],
+  allowedFlags: readonly string[],
+  label: string,
+): Map<string, string> {
+  const allowed = new Set(allowedFlags);
+  const values = new Map<string, string>();
+  if (argv.length % 2 !== 0) {
+    throw new Error(`${label} requires --flag <value> arguments`);
   }
-  const value = argv[index + 1];
-  if (!value) {
-    throw new Error(`${name} requires a value`);
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index];
+    const value = argv[index + 1];
+    if (!flag || !allowed.has(flag) || !value || value.startsWith("--") || values.has(flag)) {
+      throw new Error(`${label} accepts only unique ${allowedFlags.join(", ")} arguments`);
+    }
+    values.set(flag, value);
   }
-  return value;
+  return values;
 }
 
 function parseTimestamp(raw: string | undefined): number | undefined {

@@ -157,7 +157,7 @@ export class LocalPreviewSessionStore {
     let linked = false;
     try {
       writeFlushedExclusiveFile(temporaryPath, `${serialized}\n`);
-      linkSync(temporaryPath, path);
+      publishExclusiveFile(temporaryPath, path);
       linked = true;
       hardenPrivateLocalPath(path, "file");
       if (this.sessionArtifactCount() > this.maxSessions) {
@@ -268,7 +268,7 @@ export class LocalPreviewSessionStore {
       }
       replacementPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
       writeFlushedExclusiveFile(replacementPath, `${serialized}\n`);
-      linkSync(replacementPath, path);
+      publishExclusiveFile(replacementPath, path);
       linked = true;
       hardenPrivateLocalPath(path, "file");
       rmSync(reservedPath, { force: true });
@@ -507,6 +507,24 @@ function writeFlushedExclusiveFile(path: string, contents: string): void {
   }
 }
 
+function publishExclusiveFile(temporaryPath: string, destinationPath: string): void {
+  if (process.platform === "win32") {
+    const contents = readBoundedRegularFile(temporaryPath, {
+      maxBytes: defaultMaxFileBytes,
+      description: "Local Preview staging file",
+    });
+    const descriptor = openSync(destinationPath, "wx", 0o600);
+    try {
+      writeFileSync(descriptor, contents);
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
+    return;
+  }
+  linkSync(temporaryPath, destinationPath);
+}
+
 function encryptionOptions(encryptionKey: string) {
   return {
     encryptionKey,
@@ -652,6 +670,7 @@ function isValidSessionSettings(value: unknown): value is SweepPipelineSettings 
     "maxGasAndFeesUsd",
   ] as const;
   const optionalDecimalFields = [
+    "maxTotalFeesUsd",
     "nativeGasReserveUsd",
     "nativeMinBridgeUsd",
     "destinationNativeTargetUsd",
@@ -660,12 +679,31 @@ function isValidSessionSettings(value: unknown): value is SweepPipelineSettings 
     "maxSlippagePercent",
     "maxExecutableQuoteDeltaBps",
   ] as const;
+  const rawDestinationToken = value["destinationToken"];
+  const rawDestinationSymbol = value["destinationSymbol"];
+  const validDestinationTarget = sweepMode !== "single-destination" || (
+    Boolean(destination) &&
+    typeof rawDestinationSymbol === "string" &&
+    /^[A-Za-z0-9._-]{1,32}$/u.test(rawDestinationSymbol) &&
+    (
+      rawDestinationToken === undefined ||
+      rawDestinationToken === "native" ||
+      (
+        typeof rawDestinationToken === "string" &&
+        (/^0x[0-9a-fA-F]{40}$/u.test(rawDestinationToken) || /^[A-Za-z0-9._-]{1,32}$/u.test(rawDestinationToken))
+      )
+    ) &&
+    (
+      (rawDestinationToken ?? "native") !== "native" ||
+      rawDestinationSymbol === destination!.nativeTokenSymbol
+    )
+  );
   if (
     !isSupportedChainList(sourceChainIds, false) ||
     (fundingChainIds !== undefined && !isSupportedChainList(fundingChainIds, true)) ||
     (sweepMode !== "single-destination" && sweepMode !== "per-chain-native") ||
-    (sweepMode === "single-destination" && (!destination || value["destinationSymbol"] !== destination.nativeTokenSymbol)) ||
-    (sweepMode === "per-chain-native" && (destinationChainId !== undefined || value["destinationSymbol"] !== undefined)) ||
+    !validDestinationTarget ||
+    (sweepMode === "per-chain-native" && (destinationChainId !== undefined || rawDestinationToken !== undefined || rawDestinationSymbol !== undefined)) ||
     decimalFields.some((field) => !isSessionDecimal(value[field])) ||
     optionalDecimalFields.some((field) =>
       value[field] !== undefined && !isSessionDecimal(value[field])
@@ -713,16 +751,29 @@ function assertSessionBindings(
   ) {
     throw new Error("Local Preview session bindings do not match");
   }
+  if (
+    plan.policy.maxTotalFeesUsd !== undefined &&
+    settings.maxTotalFeesUsd !== plan.policy.maxTotalFeesUsd
+  ) {
+    throw new Error("Local Preview session bindings do not match");
+  }
   if (sweepMode === "single-destination") {
+    const expectedDestinationToken = plan.policy.destinationAsset;
+    const settingsDestinationToken = settings.destinationToken ?? "native";
+    const destinationTokenMatches =
+      settingsDestinationToken === "native" || /^0x[0-9a-fA-F]{40}$/u.test(settingsDestinationToken)
+        ? settingsDestinationToken.toLowerCase() === expectedDestinationToken.toLowerCase()
+        : settingsDestinationToken.toUpperCase() === plan.policy.destinationSymbol.toUpperCase();
     if (
       settings.destinationChainId !== plan.policy.destinationChainId ||
-      (settings.destinationToken ?? "native") !== "native" ||
+      !destinationTokenMatches ||
       settings.destinationSymbol !== plan.policy.destinationSymbol ||
       !isRecord(destination) ||
       destination["chainId"] !== plan.policy.destinationChainId ||
+      (destination["token"] !== undefined && destination["token"] !== expectedDestinationToken) ||
       destination["symbol"] !== plan.policy.destinationSymbol ||
       policyScope["destinationChainId"] !== plan.policy.destinationChainId ||
-      policyScope["destinationToken"] !== "native" ||
+      policyScope["destinationToken"] !== expectedDestinationToken ||
       policyScope["destinationSymbol"] !== plan.policy.destinationSymbol
     ) {
       throw new Error("Local Preview session bindings do not match");

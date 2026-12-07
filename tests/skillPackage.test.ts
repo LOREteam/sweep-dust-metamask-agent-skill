@@ -6,7 +6,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildSkillPackage,
   runSkillPackageCli,
+  runSkillPackageVerifyCli,
   SKILL_PACKAGE_FILES,
+  skillPackageSourceMatchesAllowlist,
   verifySkillPackage,
 } from "../src/cli/skillPackage.js";
 import { createBundleRoot } from "./helpers/releaseBundleFixture.js";
@@ -15,24 +17,18 @@ function createSkillPackageRoot(): string {
   const rootDir = createBundleRoot();
   writeFileSync(join(rootDir, "skills", "sweep-dust", "SKILL.md"), [
     "# Sweep Dust",
-    "Current package capability: `quote-only`.",
-    "The current package does not currently authorize or submit swaps.",
-    "Consent and execute return the bounded `agent_wallet_execution_authority` blocker.",
+    "Supports Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`).",
     "An expired quote always requires a fresh Preview; prior consent never carries over.",
   ].join("\n"), "utf8");
   writeFileSync(join(rootDir, "skills", "sweep-dust", "references", "contract.md"), [
     "# Contract",
-    "Current package capability: `quote-only`.",
-    "It does not currently authorize or submit swaps.",
-    "Consent and execute return the execution-authority blocker before local Preview/consent consumption.",
-    "Prior consent never carries over.",
+    "Supports Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`).",
+    "Requires fresh exact consent. Prior consent never carries over.",
   ].join("\n"), "utf8");
   writeFileSync(join(rootDir, "skills", "sweep-dust", "workflows", "sweep.md"), [
     "# Workflow",
-    "The current packaged workflow is `quote-only`.",
-    "It does not request consent, forward a password, wait for MFA, or submit a swap.",
-    "Return the bounded `agent_wallet_execution_authority` blocker.",
-    "Prior approval or consent never carries over.",
+    "Supports Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`).",
+    "Requires fresh exact consent. Prior approval or consent never carries over.",
   ].join("\n"), "utf8");
   return rootDir;
 }
@@ -57,13 +53,13 @@ describe("standalone Skill package", () => {
     expect(existsSync(join(result.packagePath, "dist"))).toBe(false);
     expect(existsSync(join(result.packagePath, "package.json"))).toBe(false);
     expect(JSON.parse(readFileSync(result.manifestPath, "utf8"))).toMatchObject({
-      executionMode: "quote-only",
+      executionMode: "guard-mode-consent-bound",
       requiresExternalAgentWalletAuthority: true,
     });
     const verification = verifySkillPackage({ packageDir: result.packagePath });
     expect(verification.ok).toBe(true);
     expect(verification.checks).toContainEqual(expect.objectContaining({
-      id: "skill-package-quote-only-doc-contract",
+      id: "skill-package-guard-mode-doc-contract",
       status: "pass",
     }));
   });
@@ -146,11 +142,11 @@ describe("standalone Skill package", () => {
     expect(report.checks).toContainEqual(expect.objectContaining({ id: "skill-package-exact-files", status: "fail" }));
   });
 
-  it("rejects a rehashed quote-only package that advertises active execution", () => {
+  it("rejects a rehashed package that makes unsafe execution claims", () => {
     const rootDir = createSkillPackageRoot();
     const result = buildSkillPackage({ rootDir, outputDir: join(rootDir, ".release") });
     const skillPath = join(result.packagePath, "skills", "sweep-dust", "SKILL.md");
-    const changed = Buffer.from(`${readFileSync(skillPath, "utf8")}\nThe runtime waits for Guard Mode/MFA by default.\n`, "utf8");
+    const changed = Buffer.from(`${readFileSync(skillPath, "utf8")}\nUsers may paste your password into chat.\n`, "utf8");
     writeFileSync(skillPath, changed);
 
     const manifest = JSON.parse(readFileSync(result.manifestPath, "utf8")) as {
@@ -165,9 +161,20 @@ describe("standalone Skill package", () => {
     const report = verifySkillPackage({ packageDir: result.packagePath });
     expect(report.ok).toBe(false);
     expect(report.checks).toContainEqual(expect.objectContaining({
-      id: "skill-package-quote-only-doc-contract",
+      id: "skill-package-guard-mode-doc-contract",
       status: "fail",
     }));
+  });
+
+  it("matches the live repository skills/sweep-dust allowlist and Guard Mode documentation contract", () => {
+    expect(skillPackageSourceMatchesAllowlist(process.cwd())).toBe(true);
+  });
+
+  it("enforces strict --flag parsing in skill:verify-package CLI", () => {
+    expect(() => runSkillPackageVerifyCli({ argv: ["--root", "."] }))
+      .toThrow("requires --package <path>");
+    expect(() => runSkillPackageVerifyCli({ argv: ["--package", "a", "--bundle", "b"] }))
+      .toThrow("accepts --package or --bundle, not both");
   });
 
   it("honors SOURCE_DATE_EPOCH in the CLI report", () => {

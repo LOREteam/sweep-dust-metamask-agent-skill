@@ -258,7 +258,7 @@ function createReviewedAgentWalletCli() {
   writeFileSync(shim, "@ECHO off\n", "utf8");
   writeFileSync(
     join(packageRoot, "package.json"),
-    '{"name":"@metamask/agent-wallet","version":"5.2.0"}',
+    '{"name":"@metamask/agent-wallet","version":"8.0.0"}',
     "utf8",
   );
   writeFileSync(entry, "module.exports = {};\n", "utf8");

@@ -1443,4 +1443,96 @@ describe("executionPresenter", () => {
     expect(publicResult.policy).not.toHaveProperty("destinationSymbol");
     expect(JSON.stringify(publicResult)).not.toContain("destinationSymbol");
   });
+
+  it("preserves ERC-20 destinationToken in publicSweepPreviewSummary and publicSweepPolicy", () => {
+    const erc20Destination = "0x1789e0043623282d5dcc7f213d703c6d8bafbb04" as const;
+    const result = {
+      mode: "quote",
+      execute: false,
+      preview: {
+        userAccount: "0xee6168555e90c11d3db3033cfe31b8ed76b88354",
+        destination: { chainId: 59144, symbol: "LINEA" },
+        policyScope: {
+          sweepMode: "single-destination",
+          sourceChainIds: [8453, 59144],
+          nativeGasFundingChainIds: [8453, 59144],
+          destinationChainId: 59144,
+          destinationToken: erc20Destination,
+          destinationSymbol: "LINEA",
+          executableProvider: "metamask-agent-wallet",
+          quoteStrategy: [],
+          allowedTokens: [],
+        },
+        guardModePolicy: {
+          recommendedOutflowLimitUsd: "10",
+          tokenRecipientAllowlistAddress: "0xee6168555e90c11d3db3033cfe31b8ed76b88354",
+          policyTtlSeconds: 3_600,
+          validUntilUnixSeconds: 4_600,
+          executableProvider: "metamask-agent-wallet",
+          executionProvider: "metamask-agent-wallet",
+          serviceFee: { enabled: false, bps: "0", recipient: null, capUsd: "0" },
+          message: "Set Guard Mode policy.",
+        },
+        totals: {
+          grossUsd: "1",
+          estimatedFeesUsd: "0.02",
+          feeBreakdown: aggregateFeeBreakdown("0.02"),
+          expectedNetUsd: "0.98",
+          expectedCleanupCostUsd: "0",
+          expectedDestinationAmountRaw: "100",
+          minDestinationAmountRaw: "99",
+        },
+        steps: [],
+        skipped: [],
+      },
+      policy: {
+        userAccount: "0xee6168555e90c11d3db3033cfe31b8ed76b88354",
+        recipient: "0xee6168555e90c11d3db3033cfe31b8ed76b88354",
+        sweepMode: "single-destination",
+        sourceChainIds: [8453, 59144],
+        nativeGasFundingChainIds: [8453, 59144],
+        destinationChainId: 59144,
+        destinationAsset: erc20Destination,
+        destinationSymbol: "LINEA",
+        tokenPermissions: [],
+        routerPermissions: [],
+        bridgePermissions: [],
+        maxTotalSweepUsd: "10",
+        maxGasAndFeesUsd: "1",
+        minNetProfitUsd: "0",
+        expiry: {
+          validAfterUnixSeconds: 1_000,
+          validUntilUnixSeconds: 4_600,
+          maxExecutions: 1,
+        },
+      },
+      balances: [],
+    };
+
+    const publicResult = publicSweepPipelineResult(result as never);
+    expect(publicResult.previewSummary.destination).toEqual({
+      chainId: 59144,
+      token: erc20Destination,
+      symbol: "LINEA",
+    });
+    expect(publicResult.policy).toMatchObject({
+      destinationChainId: 59144,
+      destinationToken: erc20Destination,
+      destinationAssetType: "erc20",
+      destinationSymbol: "LINEA",
+    });
+
+    const previewWithoutDestinationToken = {
+      ...result.preview,
+      policyScope: {
+        ...result.preview.policyScope,
+        destinationToken: undefined,
+      },
+    };
+    expect(publicSweepPreviewSummary(previewWithoutDestinationToken as never).destination).toEqual({
+      chainId: 59144,
+      token: "native",
+      symbol: "LINEA",
+    });
+  });
 });

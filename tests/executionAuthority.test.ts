@@ -9,7 +9,11 @@ import {
   agentWalletExecutionAuthorityBlocker,
   agentWalletExecutionAuthorityReasonCode,
   createInstalledAgentWalletExecutionAuthorityProviderForTesting,
+  localOperatorExecutionKeyId,
+  localOperatorExecutionPolicyEnvVar,
+  localOperatorExecutionPolicyValue,
   persistedAgentWalletExecutionAuthorityProvenance,
+  verifiedInstalledCliKeyId,
 } from "../src/agentWallet/executionAuthority.js";
 import {
   agentWalletExecutionBundlePublicKeyFingerprint,
@@ -40,7 +44,7 @@ describe("installed Agent Wallet execution authority", () => {
       provenance: {
         source: "installed-signed-bundle",
         packageName: "@metamask/agent-wallet",
-        packageVersion: "5.2.0",
+        packageVersion: "8.0.0",
         platform: fixture.platform,
         architecture: process.arch,
         nodeRuntime: process.version,
@@ -55,7 +59,7 @@ describe("installed Agent Wallet execution authority", () => {
     const persisted = persistedAgentWalletExecutionAuthorityProvenance(authority);
     expect(persisted).toMatchObject({
       source: "installed-signed-bundle",
-      packageVersion: "5.2.0",
+      packageVersion: "8.0.0",
       sequence: 7,
       manifestSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
     });
@@ -103,7 +107,140 @@ describe("installed Agent Wallet execution authority", () => {
       recoveryAction: "install_verified_agent_wallet_bundle",
     });
   });
+
+  it("returns honest local-operator-policy provenance without key fingerprint when explicitly enabled outside skill-bundled", () => {
+    const cli = createCliPackageFixture("8.0.0");
+    const authority = agentWalletExecutionAuthority({
+      MM_CLI_PATH: cli.entryPoint,
+      [localOperatorExecutionPolicyEnvVar]: localOperatorExecutionPolicyValue,
+    });
+
+    expect(authority).toMatchObject({
+      verified: true,
+      provenance: {
+        source: "local-operator-policy",
+        packageName: "@metamask/agent-wallet",
+        packageVersion: "8.0.0",
+        keyId: localOperatorExecutionKeyId,
+        entryPoint: "dist/index.js",
+        fileCount: 2,
+      },
+    });
+    expect(authority.provenance).not.toHaveProperty("publicKeyFingerprintSha256");
+    const persisted = persistedAgentWalletExecutionAuthorityProvenance(authority);
+    expect(persisted).toMatchObject({
+      source: "local-operator-policy",
+      keyId: localOperatorExecutionKeyId,
+    });
+    expect(persisted).not.toHaveProperty("publicKeyFingerprintSha256");
+  });
+
+  it.each(["auto", "guard-mode", "existing-wallet-local-bounded"])(
+    "verifies standalone skill-bundled authority for execution mode %s",
+    (mode) => {
+      const cli = createCliPackageFixture("8.0.0");
+      const authority = agentWalletExecutionAuthority({
+        MM_CLI_PATH: cli.entryPoint,
+        SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: mode,
+      });
+
+      expect(authority).toMatchObject({
+        verified: true,
+        provenance: {
+          source: "verified-installed-cli",
+          packageName: "@metamask/agent-wallet",
+          packageVersion: "8.0.0",
+          keyId: verifiedInstalledCliKeyId,
+          entryPoint: "dist/index.js",
+          fileCount: 2,
+        },
+      });
+      expect(authority.provenance).not.toHaveProperty("publicKeyFingerprintSha256");
+    },
+  );
+
+  it.each([
+    ["missing execution mode", {}],
+    ["unknown beast-mode", { SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "beast-mode" }],
+    [
+      "SWEEP_DUST_LOCAL_EXECUTION_POLICY override",
+      {
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        [localOperatorExecutionPolicyEnvVar]: localOperatorExecutionPolicyValue,
+      },
+    ],
+    [
+      "MM_MNEMONIC credential",
+      {
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        MM_MNEMONIC: "test test test test test test test test test test test junk",
+      },
+    ],
+    [
+      "MM_PRIVATE_KEY credential",
+      {
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        MM_PRIVATE_KEY: "0x" + "1".repeat(64),
+      },
+    ],
+    [
+      "MM_RECOVERY_PHRASE credential",
+      {
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        MM_RECOVERY_PHRASE: "recovery phrase",
+      },
+    ],
+    [
+      "MM_SEED_PHRASE credential",
+      {
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        MM_SEED_PHRASE: "seed phrase",
+      },
+    ],
+  ])("strictly rejects standalone skill-bundled authority with %s", (_label, extraEnv) => {
+    const cli = createCliPackageFixture("8.0.0");
+    const authority = agentWalletExecutionAuthority({
+      MM_CLI_PATH: cli.entryPoint,
+      SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+      ...extraEnv,
+    });
+
+    expect(authority).toEqual({
+      verified: false,
+      blocker: agentWalletExecutionAuthorityBlocker,
+      reasonCode: agentWalletExecutionAuthorityReasonCode,
+      recoveryAction: "install_verified_agent_wallet_bundle",
+    });
+  });
+
+  it("rejects unreviewed CLI versions for standalone skill-bundled and local-operator-policy", () => {
+    const unreviewed = createCliPackageFixture("6.1.3");
+    expect(agentWalletExecutionAuthority({
+      MM_CLI_PATH: unreviewed.entryPoint,
+      SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+    }).verified).toBe(false);
+    expect(agentWalletExecutionAuthority({
+      MM_CLI_PATH: unreviewed.entryPoint,
+      [localOperatorExecutionPolicyEnvVar]: localOperatorExecutionPolicyValue,
+    }).verified).toBe(false);
+  });
 });
+
+function createCliPackageFixture(version: string) {
+  const root = mkdtempSync(join(tmpdir(), "sweep-dust-cli-authority-"));
+  const bundleRoot = join(root, "node_modules", "@metamask", "agent-wallet");
+  const entryPoint = join(bundleRoot, "dist", "index.js");
+  mkdirSync(dirname(entryPoint), { recursive: true });
+  writeFileSync(entryPoint, "console.log('reviewed cli');\n", "utf8");
+  writeFileSync(
+    join(bundleRoot, "package.json"),
+    JSON.stringify({ name: "@metamask/agent-wallet", version }),
+    "utf8",
+  );
+  return { bundleRoot, entryPoint };
+}
 
 function createInstalledAuthorityFixture() {
   const root = mkdtempSync(join(tmpdir(), "sweep-dust-installed-authority-"));
@@ -114,7 +251,7 @@ function createInstalledAuthorityFixture() {
   writeFileSync(entryPoint, "console.log('reviewed');\n", "utf8");
   writeFileSync(
     packageJsonPath,
-    '{"name":"@metamask/agent-wallet","version":"5.2.0"}',
+    '{"name":"@metamask/agent-wallet","version":"8.0.0"}',
     "utf8",
   );
   const files = ["dist/index.js", "package.json"].map((path) => {
@@ -129,7 +266,7 @@ function createInstalledAuthorityFixture() {
   const manifest: AgentWalletExecutionBundleManifest = {
     schemaVersion: 2,
     packageName: "@metamask/agent-wallet",
-    packageVersion: "5.2.0",
+    packageVersion: "8.0.0",
     platform,
     architecture: process.arch,
     nodeRuntime: process.version,

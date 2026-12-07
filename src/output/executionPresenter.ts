@@ -1,4 +1,4 @@
-import type { DustBalance, NativeBalance, SweepAssetExecutionOutcome, SweepExecutionResult, SweepMode, SweepPolicy } from "../domain/types.js";
+import type { DustBalance, HexAddress, NativeBalance, SweepAssetExecutionOutcome, SweepExecutionResult, SweepMode, SweepPolicy } from "../domain/types.js";
 import type { GuardModePolicyNotice } from "../guard/guardPolicy.js";
 import { isAuthenticatedAgentWalletStatus } from "../agentWallet/authStatus.js";
 import { parseUniqueToonReadinessFields } from "../agentWallet/toonFields.js";
@@ -184,7 +184,7 @@ export interface PublicSweepPreviewSummary {
   sweepMode: SweepMode;
   destination?: {
     chainId: number;
-    token: "native";
+    token: HexAddress | "native";
     symbol: string;
   };
   sourceChainIds: number[];
@@ -225,7 +225,7 @@ export interface PublicSweepPolicy {
   sourceChainIds: number[];
   nativeGasFundingChainIds: number[];
   destinationChainId?: number;
-  destinationToken?: "native";
+  destinationToken?: HexAddress | "native";
   destinationAssetType?: "native" | "erc20";
   destinationSymbol?: string;
   tokenPermissionCount: number;
@@ -422,7 +422,7 @@ export function publicSweepPreviewSummary(preview: SweepPreview): PublicSweepPre
       ? {
         destination: {
           chainId: preview.destination.chainId,
-          token: "native",
+          token: preview.policyScope.destinationToken ?? "native",
           symbol: safePublicOutcomeSymbol(preview.destination.symbol),
         },
       }
@@ -594,7 +594,7 @@ function publicSweepPolicy(policy: SweepPolicy): PublicSweepPolicy {
       ? {}
       : {
           destinationChainId: policy.destinationChainId,
-          destinationToken: "native" as const,
+          destinationToken: policy.destinationAsset ?? "native",
           destinationAssetType: policy.destinationAsset === "native" ? "native" as const : "erc20" as const,
           destinationSymbol: policy.destinationSymbol,
     }),

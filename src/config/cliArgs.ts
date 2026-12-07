@@ -4,7 +4,7 @@ import {
   type AgentWalletQuoteStrategy,
 } from "../agentWallet/quoteStrategy.js";
 import { MAX_DECIMAL_STRING_LENGTH, isBoundedUnsignedDecimalString } from "../domain/decimal.js";
-import type { SweepMode, TokenFilter, UsdAmountString } from "../domain/types.js";
+import type { HexAddress, SweepMode, TokenFilter, UsdAmountString } from "../domain/types.js";
 import { compareDecimalStrings } from "../planner/profitability.js";
 import {
   assertSupportedChainId,
@@ -13,7 +13,11 @@ import {
   parseSupportedSourceChainSelection,
   SUPPORTED_CHAIN_IDS,
 } from "./supportedChains.js";
-import { supportedChainById } from "./chains.js";
+import {
+  areNativeTokenSymbolsEquivalentForChain,
+  normalizeDestinationTokenAddress,
+  supportedChainById,
+} from "./chains.js";
 import { DEFAULT_MAX_SLIPPAGE_PERCENT, DEFAULT_SLIPPAGE_PERCENT } from "./slippage.js";
 import { MAX_DUST_USD_PER_TOKEN } from "./sweepSafetyLimits.js";
 import { parseTokenFilterList } from "./tokenFilters.js";
@@ -34,12 +38,14 @@ export interface CliOptions {
   sweepMode: SweepMode;
   sourceChainIds: number[];
   destinationChainId?: number;
+  destinationToken?: HexAddress | "native" | string;
   destinationSymbol?: string;
   minDustUsdPerToken: UsdAmountString;
   maxDustUsdPerToken: UsdAmountString;
   minNetProfitUsd: UsdAmountString;
   maxTotalSweepUsd: UsdAmountString;
   maxGasAndFeesUsd: UsdAmountString;
+  maxTotalFeesUsd: UsdAmountString;
   allowUneconomicSwaps: boolean;
   nativeGasReserveUsd: UsdAmountString;
   nativeMinBridgeUsd: UsdAmountString;
@@ -77,6 +83,7 @@ const valueCliFlags = new Set([
   "--sweep-mode",
   "--destination-chain",
   "--destination-chain-id",
+  "--destination-token",
   "--destination-symbol",
   "--min-dust-usd",
   "--max-dust-usd",
@@ -85,6 +92,7 @@ const valueCliFlags = new Set([
   "--max-fee-per-operation-usd",
   "--max-fee-per-transaction-usd",
   "--max-fees-usd",
+  "--max-total-fees-usd",
   "--allow-uneconomic-swaps",
   "--native-gas-reserve-usd",
   "--native-min-bridge-usd",
@@ -173,9 +181,11 @@ export function parseCliOptions(
   const expectedDestinationSymbol = destinationChainId !== undefined
     ? supportedChainById(destinationChainId)?.nativeTokenSymbol
     : undefined;
-  const destinationSymbol = destinationChainId !== undefined && expectedDestinationSymbol !== undefined
-    ? destinationSymbolArg(argv, env, destinationChainId, expectedDestinationSymbol)
+  const destinationTarget = destinationChainId !== undefined && expectedDestinationSymbol !== undefined
+    ? destinationTokenAndSymbolArgs(argv, env, destinationChainId, expectedDestinationSymbol)
     : undefined;
+  const destinationToken = destinationTarget?.destinationToken;
+  const destinationSymbol = destinationTarget?.destinationSymbol;
   const maxSlippagePercent = percentAliasArg(
     argv,
     env,
@@ -217,6 +227,7 @@ export function parseCliOptions(
     sweepMode,
     sourceChainIds,
     ...(destinationChainId !== undefined ? { destinationChainId } : {}),
+    ...(destinationToken !== undefined ? { destinationToken } : {}),
     ...(destinationSymbol !== undefined
       ? { destinationSymbol }
       : {}),
@@ -236,7 +247,14 @@ export function parseCliOptions(
       ["--max-fee-per-operation-usd", "--max-fee-per-transaction-usd", "--max-fees-usd"],
       "1",
     ),
-    allowUneconomicSwaps: booleanValueArg(argv, env, "--allow-uneconomic-swaps", true),
+    maxTotalFeesUsd: cappedDecimalArg(
+      argv,
+      env,
+      "--max-total-fees-usd",
+      "10",
+      "100",
+    ),
+    allowUneconomicSwaps: booleanValueArg(argv, env, "--allow-uneconomic-swaps", false),
     nativeGasReserveUsd: decimalArg(argv, env, "--native-gas-reserve-usd", "0.50"),
     nativeMinBridgeUsd: decimalArg(argv, env, "--native-min-bridge-usd", "0"),
     destinationNativeTargetUsd: decimalArg(argv, env, "--destination-native-target-usd", "0"),
@@ -260,7 +278,100 @@ export function parseCliOptions(
 function destinationCliValuePresent(argv: string[]): boolean {
   return argValue(argv, "--destination-chain") !== undefined ||
     argValue(argv, "--destination-chain-id") !== undefined ||
+    argValue(argv, "--destination-token") !== undefined ||
     argValue(argv, "--destination-symbol") !== undefined;
+}
+
+function destinationTokenAndSymbolArgs(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  destinationChainId: number,
+  expectedNativeSymbol: string,
+): {
+  destinationToken: HexAddress | "native" | string;
+  destinationSymbol?: string;
+} {
+  const rawTokenValue = argValue(argv, "--destination-token") ?? env[envNameForFlag("--destination-token")];
+  const rawSymbolValue = argValue(argv, "--destination-symbol") ?? env[envNameForFlag("--destination-symbol")];
+  const trimmedSymbol = rawSymbolValue?.trim();
+  if (trimmedSymbol !== undefined && trimmedSymbol.length > 0 && !/^[A-Za-z0-9._-]{1,32}$/u.test(trimmedSymbol)) {
+    throw new SweepDustError("Invalid --destination-symbol CLI argument", "INVARIANT_FAILED", {
+      flag: "--destination-symbol",
+    });
+  }
+
+  if (rawTokenValue === undefined || rawTokenValue.trim() === "") {
+    return {
+      destinationToken: "native",
+      destinationSymbol: destinationSymbolArg(argv, env, destinationChainId, expectedNativeSymbol),
+    };
+  }
+
+  const trimmedToken = rawTokenValue.trim();
+  const normalizedToken = normalizeDestinationTokenAddress(trimmedToken);
+  if (normalizedToken === "native") {
+    if (trimmedSymbol !== undefined && trimmedSymbol !== "") {
+      if (!areNativeTokenSymbolsEquivalentForChain(destinationChainId, trimmedSymbol, expectedNativeSymbol)) {
+        throw new SweepDustError(
+          "--destination-symbol must match the selected destination chain native token",
+          "INVARIANT_FAILED",
+          {
+            flag: "--destination-symbol",
+            destinationChainId,
+            expectedSymbol: expectedNativeSymbol,
+          },
+        );
+      }
+    }
+    return {
+      destinationToken: "native",
+      destinationSymbol: expectedNativeSymbol,
+    };
+  }
+
+  if (normalizedToken !== undefined) {
+    return {
+      destinationToken: normalizedToken,
+      ...(trimmedSymbol ? { destinationSymbol: trimmedSymbol } : {}),
+    };
+  }
+
+  if (!/^[A-Za-z0-9._-]{1,32}$/u.test(trimmedToken)) {
+    throw new SweepDustError("Invalid --destination-token CLI argument", "INVARIANT_FAILED", {
+      flag: "--destination-token",
+    });
+  }
+
+  if (areNativeTokenSymbolsEquivalentForChain(destinationChainId, trimmedToken, expectedNativeSymbol)) {
+    if (trimmedSymbol && !areNativeTokenSymbolsEquivalentForChain(destinationChainId, trimmedSymbol, expectedNativeSymbol)) {
+      throw new SweepDustError(
+        "--destination-symbol must match the selected destination chain native token",
+        "INVARIANT_FAILED",
+        {
+          flag: "--destination-symbol",
+          destinationChainId,
+          expectedSymbol: expectedNativeSymbol,
+        },
+      );
+    }
+    return {
+      destinationToken: "native",
+      destinationSymbol: expectedNativeSymbol,
+    };
+  }
+
+  if (trimmedSymbol && trimmedSymbol.toUpperCase() !== trimmedToken.toUpperCase()) {
+    throw new SweepDustError(
+      "--destination-symbol must match --destination-token when both specify a symbol",
+      "INVARIANT_FAILED",
+      { flag: "--destination-symbol" },
+    );
+  }
+
+  return {
+    destinationToken: trimmedToken,
+    destinationSymbol: trimmedSymbol || trimmedToken,
+  };
 }
 
 function destinationSymbolArg(

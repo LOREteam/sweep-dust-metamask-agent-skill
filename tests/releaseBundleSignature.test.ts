@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -11,6 +12,7 @@ import {
   signReleaseBundle,
   verifyReleaseBundleSignature,
 } from "../src/cli/releaseBundleSignature.js";
+import { buildSkillPackage } from "../src/cli/skillPackage.js";
 import { createBundleRoot } from "./helpers/releaseBundleFixture.js";
 import { safeTestEnv } from "./helpers/safeTestEnv.js";
 
@@ -210,6 +212,76 @@ describe("release bundle detached signature", () => {
       expect(output).not.toContain("PRIVATE KEY");
       expect(output).not.toContain("PUBLIC KEY");
     }
+  });
+
+  it("signs and verifies a standalone Skill package (detached and with --root)", () => {
+    const rootDir = createBundleRoot();
+    writeFileSync(join(rootDir, "skills", "sweep-dust", "SKILL.md"), [
+      "# Sweep Dust",
+      "Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`).",
+      "An expired quote always requires a fresh Preview; prior consent never carries over.",
+    ].join("\n"), "utf8");
+    writeFileSync(join(rootDir, "skills", "sweep-dust", "references", "contract.md"), [
+      "# Contract",
+      "Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`).",
+      "Requires fresh exact consent. Prior consent never carries over.",
+    ].join("\n"), "utf8");
+    writeFileSync(join(rootDir, "skills", "sweep-dust", "workflows", "sweep.md"), [
+      "# Workflow",
+      "Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`).",
+      "Requires fresh exact consent. Prior approval or consent never carries over.",
+    ].join("\n"), "utf8");
+    const detachedOut = mkdtempSync(join(tmpdir(), "sweep-skill-sign-detached-"));
+    const skillPkg = buildSkillPackage({
+      rootDir,
+      outputDir: detachedOut,
+      generatedAtUnixSeconds: 555,
+    });
+    const keys = pemKeyPair();
+    const sigPath = `${skillPkg.packagePath}.sig.json`;
+    const privateKeyPath = join(rootDir, "skill-private.pem");
+    const publicKeyPath = join(rootDir, "skill-public.pem");
+    writeFileSync(privateKeyPath, keys.privateKeyPem, "utf8");
+    writeFileSync(publicKeyPath, keys.publicKeyPem, "utf8");
+
+    const signed = JSON.parse(runReleaseBundleSignerCli({
+      argv: [
+        "--bundle",
+        skillPkg.packagePath,
+        "--private-key",
+        privateKeyPath,
+        "--signature",
+        sigPath,
+        "--root",
+        rootDir,
+      ],
+      env: {},
+    })) as { ok: boolean; bundleFileCount: number };
+    const verified = JSON.parse(runReleaseBundleSignatureVerifierCli({
+      argv: [
+        "--bundle",
+        skillPkg.packagePath,
+        "--public-key",
+        publicKeyPath,
+        "--signature",
+        sigPath,
+      ],
+      env: {},
+    })) as { ok: boolean; bundleFileCount: number };
+
+    expect(signed).toMatchObject({ ok: true, bundleFileCount: 11 });
+    expect(verified).toMatchObject({ ok: true, bundleFileCount: 11 });
+  });
+
+  it("rejects malformed or unknown flags in signature CLIs", () => {
+    expect(() => runReleaseBundleSignerCli({
+      argv: ["--root", "."],
+      env: {},
+    })).toThrow("requires --bundle <path>");
+    expect(() => runReleaseBundleSignatureVerifierCli({
+      argv: ["--bundle", "x", "--unknown", "y"],
+      env: {},
+    })).toThrow("accepts only unique");
   });
 });
 

@@ -151,7 +151,7 @@ export function agentWalletExecutionAuthorityGate(
     return {
       id: "agent-wallet-execution-authority",
       status: "requires-evidence",
-      message: "Structural quote-only verification excludes Agent Wallet execution authority; production release:check still requires an independently signed complete Agent Wallet bundle manifest.",
+      message: "Structural verification excludes Agent Wallet execution authority; production release:check still requires an independently signed complete Agent Wallet bundle manifest.",
     };
   }
   return {
@@ -867,7 +867,7 @@ export function agentWalletCliDocumentationContractGate(docsDir = "docs"): Relea
     return {
       id: "agent-wallet-cli-documentation-contract",
       status: "fail",
-      message: "Active installation guidance must match the reviewed Agent Wallet v6 and Node runtime contract.",
+      message: `Active installation guidance must match the reviewed Agent Wallet ${REVIEWED_AGENT_WALLET_CLI_VERSION} and Node runtime contract.`,
     };
   }
 }

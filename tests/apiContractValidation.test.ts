@@ -2,6 +2,7 @@ import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 
 import { apiContract } from "../src/server/apiContract.js";
+import { maxPreviewNaturalIntentLength } from "../src/intent/naturalPreviewIntent.js";
 import {
   apiContractSchemaNames,
   executableApiContractSchema,
@@ -120,6 +121,16 @@ describe("executable Draft 2020-12 API contract", () => {
       previewIntentToken: "p".repeat(32),
       consent: "EXECUTE_REAL_SWAPS",
     })).toBe(false);
+  });
+
+  it("aligns previewSweepRequest intent maxLength with maxPreviewNaturalIntentLength (500)", () => {
+    const prefix = "collect dust from all chains into Linea ETH ";
+    const validMaxIntent = prefix + "a".repeat(maxPreviewNaturalIntentLength - prefix.length);
+    const overLimitIntent = `${validMaxIntent}a`;
+
+    expect(maxPreviewNaturalIntentLength).toBe(500);
+    expect(validate("previewSweepRequest", { intent: validMaxIntent })).toBe(true);
+    expect(validate("previewSweepRequest", { intent: overLimitIntent })).toBe(false);
   });
 });
 

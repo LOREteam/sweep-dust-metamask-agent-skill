@@ -1,5 +1,6 @@
 import { SUPPORTED_CHAIN_IDS } from "../config/supportedChains.js";
 import { REVIEWED_AGENT_WALLET_CLI_VERSION } from "../config/agentWalletCliContract.js";
+import { maxPreviewNaturalIntentLength } from "../intent/naturalPreviewIntent.js";
 import { SWEEP_HTTP_USD_SAFETY_CEILINGS } from "./sweepHttpLimits.js";
 import { SWEEP_DUST_VERSION } from "../config/productVersion.js";
 import { skippedDiagnosticCodes } from "../domain/skippedDiagnostics.js";
@@ -428,7 +429,7 @@ export const apiContract = {
         intent: {
           type: "string",
           minLength: 1,
-          maxLength: 280,
+          maxLength: maxPreviewNaturalIntentLength,
           description:
             "Preview-only natural sweep intent for the ordinary one-phrase flow. The server normalizes it into explicit sweepMode, source chain, destination, fee, dust, and slippage settings before creating a reviewed Preview intent. It is never accepted by execute routes.",
         },

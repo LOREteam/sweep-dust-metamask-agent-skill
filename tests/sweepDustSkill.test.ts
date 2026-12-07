@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import * as executionAuthorityModule from "../src/agentWallet/executionAuthority.js";
 import {
   assertSkillSweepDustConsentMatchesBinding as assertSkillSweepDustConsentMatchesBindingWithCleanupCost,
   buildSkillInventoryParitySummary,
   buildSkillSweepDustExecuteSubmission,
   buildSkillSweepDustPreviewResult,
   readSkillSweepDustConsent,
+  resolveSkillExecutionAuthority,
 } from "../src/skills/sweepDustSkill.js";
 import type { SkillSweepDustConsentBinding } from "../src/skills/sweepDustSkill.js";
 import type { PreviewIntent } from "../src/security/previewIntent.js";
@@ -100,7 +102,7 @@ describe("Sweep Dust Skill orchestration", () => {
         version: "0.1.0",
         executionBoundary: "metamask-agent-wallet",
         executionMode: "quote-only",
-        reviewedCliVersion: "5.2.0",
+        reviewedCliVersion: "8.0.0",
         flow: ["inventory_scan", "preview", "bounded_consent", "chain_by_chain_execution"],
       },
       summary: {
@@ -1389,7 +1391,7 @@ describe("Sweep Dust Skill orchestration", () => {
         version: "0.1.0",
         executionBoundary: "metamask-agent-wallet",
         executionMode: "quote-only",
-        reviewedCliVersion: "5.2.0",
+        reviewedCliVersion: "8.0.0",
         flow: ["inventory_scan", "preview", "bounded_consent", "chain_by_chain_execution"],
       },
       job: {
@@ -1988,6 +1990,35 @@ describe("Sweep Dust Skill orchestration", () => {
     expect(serialized).not.toContain("private key");
     expect(serialized).not.toContain("hunter2");
     expect(serialized).not.toContain("CMD");
+  });
+
+  it("accepts verified-installed-cli provenance in resolveSkillExecutionAuthority", () => {
+    const spy = vi.spyOn(executionAuthorityModule, "agentWalletExecutionAuthority").mockReturnValue({
+      verified: true,
+      provenance: {
+        source: "verified-installed-cli",
+        packageName: "@metamask/agent-wallet",
+        packageVersion: "8.0.0",
+        platform: process.platform,
+        architecture: process.arch,
+        nodeRuntime: process.version,
+        keyId: "verified-installed-cli-8.0.0",
+        validFromUnixSeconds: 1,
+        validUntilUnixSeconds: 2_000_000_000,
+        sequence: 1,
+        entryPoint: "dist/index.js",
+        fileCount: 2,
+        totalByteLength: 200,
+        manifestSha256: "a".repeat(64),
+      },
+    } as never);
+    try {
+      const authority = resolveSkillExecutionAuthority({ SWEEP_DUST_RUNTIME_KIND: "skill-bundled" });
+      expect(authority.verified).toBe(true);
+      expect(authority.provenance?.source).toBe("verified-installed-cli");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

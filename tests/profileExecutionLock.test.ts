@@ -30,4 +30,32 @@ describe("Agent Wallet profile execution lock", () => {
     expect(() => lock.release()).toThrow("identity changed");
     expect(existsSync(path)).toBe(true);
   });
+
+  it("reclaims a stale lock left behind by a dead PID", () => {
+    const home = mkdtempSync(join(tmpdir(), "sweep-dust-mm-home-lock-stale-"));
+    const lockPath = join(home, ".sweep-dust-mm-profile.lock");
+    writeFileSync(lockPath, "999999999\n", "utf8");
+
+    const lock = acquireAgentWalletProfileExecutionLock(home);
+    expect(existsSync(lockPath)).toBe(true);
+    lock.release();
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("does not reclaim a lock held by a live PID", () => {
+    const home = mkdtempSync(join(tmpdir(), "sweep-dust-mm-home-lock-live-"));
+    const lockPath = join(home, ".sweep-dust-mm-profile.lock");
+    writeFileSync(lockPath, `${process.pid}\n`, "utf8");
+
+    expect(() => acquireAgentWalletProfileExecutionLock(home)).toThrow("already in use");
+  });
+
+  it("accepts case-insensitive canonical paths on win32", () => {
+    if (process.platform !== "win32") {
+      return;
+    }
+    const home = mkdtempSync(join(tmpdir(), "sweep-dust-mm-home-lock-case-"));
+    const lock = acquireAgentWalletProfileExecutionLock(home.toLowerCase());
+    lock.release();
+  });
 });

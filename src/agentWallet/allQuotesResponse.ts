@@ -104,6 +104,7 @@ export interface ParsedAgentWalletAllQuotes {
   quoteId: string;
   destAssetAmountRaw: string;
   minDestAssetAmountRaw: string;
+  buyDecimals?: number;
   sourceUsdValue?: string;
   estimatedFeesUsd: string;
   providerExpiresAtUnixSeconds?: number;
@@ -205,6 +206,7 @@ export function parseAgentWalletAllQuotesResponse(
     quoteId,
     destAssetAmountRaw: economics.destAssetAmountRaw,
     minDestAssetAmountRaw: economics.minDestAssetAmountRaw,
+    ...(economics.buyDecimals === undefined ? {} : { buyDecimals: economics.buyDecimals }),
     ...(economics.sourceUsdValue ? { sourceUsdValue: economics.sourceUsdValue } : {}),
     estimatedFeesUsd: economics.estimatedFeesUsd,
     ...(providerExpiresAtUnixSeconds === undefined ? {} : { providerExpiresAtUnixSeconds }),
@@ -435,6 +437,11 @@ function isErc20AssetId(value: string | undefined): boolean {
   return value !== undefined && /^eip155:\d+\/erc20:0x[0-9a-f]{40}$/iu.test(value);
 }
 
+const nativeAddressSentinels = new Set([
+  "0x0000000000000000000000000000000000000000",
+  "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+]);
+
 function assertCandidateAssetIdentity(
   asset: Record<string, unknown>,
   expectedAssetId: string,
@@ -466,6 +473,11 @@ function assertCandidateAssetIdentity(
     if (actualAddress.toLowerCase() !== expectedAddress.toLowerCase()) {
       throw parseError(`${field}.address`);
     }
+  } else if (asset["address"] !== undefined) {
+    const actualAddress = requiredString(asset["address"], `${field}.address`).toLowerCase();
+    if (!nativeAddressSentinels.has(actualAddress)) {
+      throw parseError(`${field}.address`);
+    }
   }
 }
 
@@ -476,6 +488,7 @@ function candidateEconomics(
 ): {
   destAssetAmountRaw: string;
   minDestAssetAmountRaw: string;
+  buyDecimals?: number;
   sourceUsdValue?: string;
   estimatedFeesUsd: string;
   gasEconomics: AgentWalletGasEconomics;
@@ -484,6 +497,15 @@ function candidateEconomics(
   const srcDecimals = requiredSafeInteger(srcAsset["decimals"], "srcAsset.decimals");
   if (srcDecimals < 0 || srcDecimals > 36) {
     throw parseError("srcAsset.decimals");
+  }
+  const destAsset = requiredRecord(candidate["destAsset"], "destAsset");
+  let buyDecimals: number | undefined;
+  if (destAsset["decimals"] !== undefined) {
+    const parsedDestDecimals = requiredSafeInteger(destAsset["decimals"], "destAsset.decimals");
+    if (parsedDestDecimals < 0 || parsedDestDecimals > 36) {
+      throw parseError("destAsset.decimals");
+    }
+    buyDecimals = parsedDestDecimals;
   }
   const expectedSourceAmount = expectedSourceAmountInput
     ?? decimalToRawAmountExact(input.amount, srcDecimals);
@@ -652,6 +674,7 @@ function candidateEconomics(
   return {
     destAssetAmountRaw: destinationRaw,
     minDestAssetAmountRaw: minimumRaw,
+    ...(buyDecimals === undefined ? {} : { buyDecimals }),
     ...(sourceUsdValue ? { sourceUsdValue } : {}),
     estimatedFeesUsd,
     gasEconomics,

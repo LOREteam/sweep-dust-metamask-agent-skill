@@ -185,15 +185,15 @@ const requiredRedLines = [
     "doc-live-execute-per-submission-wallet-binding",
   ],
   [
-    "Native-paid Agent Wallet 5.2.0 quotes require a conservative `networkFee.usd` estimate derived from current source-chain native balance valuation before becoming executable; missing price evidence blocks the route, Preview includes that estimate in `estimatedFeesUsd`, and execute recomputes it against the reviewed per-operation fee cap before every submission.",
+    "Native-paid Agent Wallet 8.0.0 quotes require a conservative `networkFee.usd` estimate derived from current source-chain native balance valuation before becoming executable; missing price evidence blocks the route, Preview includes that estimate in `estimatedFeesUsd`, and execute recomputes it against the reviewed per-operation fee cap before every submission.",
     "doc-native-network-fee-usd-cap",
   ],
   [
-    "Gas-included Agent Wallet 5.2.0 source-token service and relay fees bind raw amounts and opaque asset identities into Preview; execute reprices them from the fresh raw balance and current USD valuation with upward rounding, and identity, price, or per-operation fee-cap drift makes zero `executeQuote` calls.",
+    "Gas-included Agent Wallet 8.0.0 source-token service and relay fees bind raw amounts and opaque asset identities into Preview; execute reprices them from the fresh raw balance and current USD valuation with upward rounding, and identity, price, or per-operation fee-cap drift makes zero `executeQuote` calls.",
     "doc-gasless-fee-token-repricing",
   ],
   [
-    "Ordinary CLI, HTTP, and UI flows default to cleanup-over-profit so zero-net dust routes may be admitted while quote, positive gross output, risk, slippage, per-operation fee cap, native reserve/outflow, route, and fresh-balance guards still pass. Explicit `allowUneconomicSwaps=false` opts into strictly positive-net admission, and either value is Preview/consent/execute bound.",
+    "Ordinary CLI, HTTP, and UI flows default to profitability-first (`allowUneconomicSwaps=false`) so strictly positive net USD is required while quote, positive gross output, risk, slippage, per-operation fee cap, native reserve/outflow, route, and fresh-balance guards still pass. Explicit `allowUneconomicSwaps=true` opts into zero-net cleanup admission, and either value is Preview/consent/execute bound.",
     "doc-positive-net-benefit-required",
   ],
   [
@@ -308,7 +308,7 @@ const requiredSecurityChecklistItems = [
     "doc-destination-native-symbol-binding",
   ],
   [
-    "Preview responses bind selected dust value, maximum total outflow, per-operation fee cap, aggregate Agent Wallet route fees, disabled zero Sweep Dust service fee, slippage, native gas reserve, native minimum bridge, destination native target, and native sweep percent. The ordinary UI explicitly shows maximum total outflow and `Sweep Dust service fee: Disabled (0 bps; 0 USD cap)`; any fee-policy drift is labeled unsafe. When every executable v6 step has complete gas economics, the main UI separates MetaMask service fees from remaining gas/network/route/bridge fees; incomplete evidence falls back to an honest aggregate-only total. The fixed execution provider remains hidden from the ordinary flow.",
+    "Preview responses bind selected dust value, maximum total outflow, per-operation fee cap, aggregate Agent Wallet route fees, disabled zero Sweep Dust service fee, slippage, native gas reserve, native minimum bridge, destination native target, and native sweep percent. The ordinary UI explicitly shows maximum total outflow and `Sweep Dust service fee: Disabled (0 bps; 0 USD cap)`; any fee-policy drift is labeled unsafe. When every executable 8.0.0 step has complete gas economics, the main UI separates MetaMask service fees from remaining gas/network/route/bridge fees; incomplete evidence falls back to an honest aggregate-only total. The fixed execution provider remains hidden from the ordinary flow.",
     "doc-preview-native-settings-review",
   ],
   [
@@ -563,10 +563,10 @@ const requiredExternalSecurityReviewItems: readonly CurrentTruthDocumentationInv
   },
   {
     id: "doc-external-security-review-agent-wallet-boundary",
-    description: "the quote-only Agent Wallet 5.2.0 execution-authority and zero-spawn boundary",
+    description: "the Agent Wallet 8.0.0 execution-authority and zero-spawn HTTP boundary",
     requiredPatterns: [
-      /\bquote-only\b/i,
-      /Agent Wallet CLI\s+`?5\.2\.0`?/i,
+      /guard-mode-consent-bound/i,
+      /Agent Wallet CLI\s+`?8\.0\.0`?/i,
       /execution authority/i,
       /zero-spawn/i,
     ],
@@ -614,10 +614,10 @@ const requiredExternalSecurityReviewItems: readonly CurrentTruthDocumentationInv
 const requiredSecurityReviewReportItems: readonly CurrentTruthDocumentationInvariant[] = [
   {
     id: "doc-security-review-report-chain-audit-recovery",
-    description: "the complete current quote-only trust and execution-authority boundary",
+    description: "the complete current 8.0.0 trust and execution-authority boundary",
     requiredPatterns: [
-      /\bquote-only\b/i,
-      /Agent Wallet dependency is exactly CLI\s+`?5\.2\.0`?/i,
+      /guard-mode-consent-bound/i,
+      /Agent Wallet dependency is CLI\s+`?8\.0\.0`?/i,
       /\bSWEEP_DUST_BYOK_MM_HOME\b/,
       /\bMM_HOME\b/,
       /\bquotePlanReady\b/,
@@ -646,7 +646,7 @@ const requiredDemoScriptItems: readonly CurrentTruthDocumentationInvariant[] = [
     id: "doc-demo-script-live-execute",
     description: "no live-execute segment and future-only Preview-bound consent",
     requiredPatterns: [
-      /Agent Wallet CLI\s+`?5\.2\.0`?/i,
+      /Agent Wallet CLI\s+`?8\.0\.0`?/i,
       /\bSWEEP_DUST_BYOK_MM_HOME\b/,
       /\bquotePlanReady\b/,
       /\bexecutionAuthorityVerified\b/,
@@ -793,15 +793,15 @@ const requiredProductReferenceItems: readonly CurrentTruthDocumentationInvariant
   },
   {
     id: "doc-readme-controlled-cli-execute-boundary",
-    description: "the exact CLI 5.2.0, isolated BYOK profile, no-password, quote-only, pre-spawn authority boundary",
+    description: "the exact CLI 8.0.0, Guard Mode + isolated BYOK profile, no-chat-password, and authority boundary",
     requiredPatterns: [
       /Agent Wallet CLI owns encrypted mnemonic storage/i,
-      /MetaMask Agent Wallet CLI\s+`?5\.2\.0`?/i,
+      /MetaMask Agent Wallet CLI\s+`?8\.0\.0`?/i,
       /\bSWEEP_DUST_BYOK_MM_HOME\b/,
       /\bMM_HOME\b/,
       /Ordinary users never enter[^.\n]*password/i,
-      /swap submission is blocked before spawn/i,
-      /\bquote-only\b/i,
+      /swap submission remains blocked before spawn/i,
+      /\bguard-mode-consent-bound\b/i,
     ],
   },
   {

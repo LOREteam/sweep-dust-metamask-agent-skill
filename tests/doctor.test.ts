@@ -20,6 +20,7 @@ import {
   runDoctorReport,
 } from "../src/cli/doctor.js";
 import { runTokenRegistrySignerCli } from "../src/cli/tokenRegistrySigner.js";
+import { safeTestEnv } from "./helpers/safeTestEnv.js";
 
 describe("buildDoctorReport", () => {
   it("parses a deterministic offline summary CLI without accepting hidden flags", () => {
@@ -1691,6 +1692,31 @@ describe("buildDoctorReport", () => {
       }),
     ]));
   });
+
+  it("passes explicit env to agentWalletExecutionAuthority in offline doctor report", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-doctor-explicit-authority-"));
+    const registryPath = join(dir, "tokens.json");
+    const mmCliPath = createReviewedAgentWalletCli(dir);
+    const mmHome = join(dir, ".mm-home");
+    writeFileSync(registryPath, "[]", "utf8");
+    mkdirSync(mmHome);
+
+    const report = await runDoctorReport({
+      offline: true,
+      env: safeTestEnv({
+        MM_CLI_PATH: mmCliPath,
+        MM_HOME: mmHome,
+        SWEEP_DUST_TOKEN_REGISTRY_PATH: registryPath,
+        SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+      }),
+    });
+
+    expect(report.checks).toContainEqual(expect.objectContaining({
+      id: "agent-wallet-execution-authority",
+      status: "pass",
+    }));
+  });
 });
 
 function createReviewedAgentWalletCli(root: string): string {
@@ -1702,7 +1728,7 @@ function createReviewedAgentWalletCli(root: string): string {
   writeFileSync(shim, "@echo off\n", "utf8");
   writeFileSync(
     join(packageRoot, "package.json"),
-    '{"name":"@metamask/agent-wallet","version":"5.2.0"}',
+    '{"name":"@metamask/agent-wallet","version":"8.0.0"}',
     "utf8",
   );
   writeFileSync(join(packageRoot, "dist", "index.js"), "module.exports = {};\n", "utf8");

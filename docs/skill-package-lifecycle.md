@@ -4,21 +4,25 @@ The normal-user distribution is the minimal `sweep-dust` Skill package, not the 
 
 ## Build And Verify
 
+Cross-shell single-line commands:
+
 ```powershell
 npm.cmd run build
 npm.cmd run skill:package
 npm.cmd run skill:verify-package -- --package .release\sweep-dust-skill-0.1.0-<timestamp> --root .
 ```
 
-The package contains exactly 11 reviewed files under `skills/sweep-dust` plus the outer `release-manifest.json`. It contains no application source, server, Web UI, dependency tree, package lifecycle hooks, local state, credentials, or external execution providers.
+The package contains exactly 11 reviewed files under `skills/sweep-dust` plus the outer `release-manifest.json`. It contains no application source, server, Web UI, dependency tree, package lifecycle hooks, local state, credentials, or external execution providers. The manifest declares `executionMode: "guard-mode-consent-bound"` and `requiresExternalAgentWalletAuthority: true`, and `permissions.json` enforces `guard-mode-execution` with `fresh-exact-consent`.
 
-Use `skill:package -- --out <directory>` when the package must be written outside `.release`. Pass `--root <reviewed-repository>` to `skill:verify-package` so the verifier compares the packaged runtime byte-for-byte with the reviewed source runtime without assuming a directory layout.
+Use `skill:package -- --out <directory>` when the package must be written outside `.release`.
+- **With `--root <reviewed-repository>`:** `skill:verify-package` (and `release:verify-bundle`, `release:sign-bundle`, `release:verify-signature`, `publish:check`) byte-compares the packaged runtime, `runtime-manifest.json`, and all three `token-registry*` files against the reviewed source repository.
+- **Without `--root` (detached package):** the verifier checks the internal `release-manifest.json`, inner `runtime-manifest.json`, forbidden operator-only runtime markers, `permissions.json` schema, and the bundled token registry Ed25519 signature against the compiled pinned public key SHA-256 fingerprint (`d3660710ae22ead36188d343a30bfabc39819eb620cf2ef963e6b28799860a33`).
 
-Use the existing detached Ed25519 release signing boundary for publication:
+Use the existing detached Ed25519 release signing boundary for publication (both standalone Skill packages and full release bundles):
 
 ```powershell
-npm.cmd run skill:sign-package -- --bundle .release\sweep-dust-skill-0.1.0-<timestamp> --private-key C:\secure\release-ed25519-private.pem
-npm.cmd run skill:verify-signature -- --bundle .release\sweep-dust-skill-0.1.0-<timestamp> --public-key C:\secure\release-ed25519-public.pem
+npm.cmd run skill:sign-package -- --bundle .release\sweep-dust-skill-0.1.0-<timestamp> --private-key C:\secure\release-ed25519-private.pem --root .
+npm.cmd run skill:verify-signature -- --bundle .release\sweep-dust-skill-0.1.0-<timestamp> --public-key C:\secure\release-ed25519-public.pem --root .
 ```
 
 The private key stays outside the repository and distribution package.
@@ -51,6 +55,6 @@ There is no Skill-provided installer or update script. This keeps installation i
 
 ## Rollback
 
-Rollback switches the host back to the previous verified Skill directory. It must not restore or replace the per-user Sweep Dust state directory. Preview sessions are encrypted outside the package and bound to the exact runtime SHA-256; an update or rollback invalidates sessions created by another runtime. The user must create a fresh Preview and provide fresh consent before execute.
+Rollback switches the host back to the previous verified Skill directory. It must not restore or replace the per-user Sweep Dust state directory (`<state-root>/runtime.env` and encrypted state). Preview sessions are encrypted outside the package and bound to the exact runtime SHA-256; an update or rollback invalidates sessions created by another runtime. The user must create a fresh Preview and provide fresh consent before execute.
 
-The host must never merge files from two package versions. Verification fails closed on missing, extra, modified, broadened-permission, invalid-registry, or operator-only runtime content.
+The host must never merge files from two package versions. Verification fails closed on missing, extra, modified, broadened-permission, invalid-registry, unpinned-key, or operator-only runtime content.

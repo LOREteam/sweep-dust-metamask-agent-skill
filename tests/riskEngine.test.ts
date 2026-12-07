@@ -507,6 +507,100 @@ describe("ConservativeRiskEngine", () => {
       executableByDefault: false,
     });
   });
+
+  it("consults adaptiveAdmissionAssessments for metadata-only curated unknown stubs only in adaptive mode", async () => {
+    const stubEntry = {
+      chainId: 1,
+      token: unknownToken,
+      level: "unknown" as const,
+      reasons: ["Metadata-only canonical candidate"],
+      executableByDefault: false,
+    };
+    const positiveAdmission = {
+      chainId: 1,
+      token: unknownToken,
+      level: "safe" as const,
+      reasons: ["Adaptive admission: metadata, liquidity, and sellability verified"],
+      executableByDefault: true,
+    };
+
+    const safeOnlyEngine = new ConservativeRiskEngine({
+      allowlist: [stubEntry],
+      blocklist: [],
+      unknownTokenMode: "block",
+      adaptiveAdmission: [positiveAdmission],
+    });
+    await expect(safeOnlyEngine.assess(dustBalance({ token: unknownToken }))).resolves.toMatchObject({
+      level: "unknown",
+      executableByDefault: false,
+    });
+
+    const adaptiveAdmittedEngine = new ConservativeRiskEngine({
+      allowlist: [stubEntry],
+      blocklist: [],
+      unknownTokenMode: "adaptive",
+      adaptiveAdmission: [positiveAdmission],
+    });
+    await expect(adaptiveAdmittedEngine.assess(dustBalance({ token: unknownToken }))).resolves.toEqual({
+      chainId: 1,
+      token: unknownToken,
+      level: "safe",
+      reasons: ["Adaptive admission: metadata, liquidity, and sellability verified"],
+      executableByDefault: true,
+    });
+
+    const adaptiveWithoutEvidenceEngine = new ConservativeRiskEngine({
+      allowlist: [stubEntry],
+      blocklist: [],
+      unknownTokenMode: "adaptive",
+    });
+    await expect(adaptiveWithoutEvidenceEngine.assess(dustBalance({ token: unknownToken }))).resolves.toMatchObject({
+      level: "unknown",
+      executableByDefault: false,
+      executionEligibility: "HARD_BLOCKED",
+    });
+
+    const blocklistedEngine = new ConservativeRiskEngine({
+      allowlist: [stubEntry],
+      blocklist: [{ chainId: 1, token: unknownToken }],
+      unknownTokenMode: "adaptive",
+      adaptiveAdmission: [positiveAdmission],
+    });
+    await expect(blocklistedEngine.assess(dustBalance({ token: unknownToken }))).resolves.toMatchObject({
+      level: "spam",
+      executableByDefault: false,
+    });
+
+    const curatedHardBlockedEngine = new ConservativeRiskEngine({
+      allowlist: [{ ...stubEntry, executionEligibility: "HARD_BLOCKED" }],
+      blocklist: [],
+      unknownTokenMode: "adaptive",
+      adaptiveAdmission: [positiveAdmission],
+    });
+    await expect(curatedHardBlockedEngine.assess(dustBalance({ token: unknownToken }))).resolves.toMatchObject({
+      level: "unknown",
+      executableByDefault: false,
+      executionEligibility: "HARD_BLOCKED",
+    });
+
+    const safetyFeedDowngradedEngine = new ConservativeRiskEngine({
+      allowlist: [stubEntry],
+      blocklist: [],
+      safetyFeed: [{
+        chainId: 1,
+        token: unknownToken,
+        level: "unsellable",
+        reasons: ["Safety feed: honeypot"],
+        executableByDefault: false,
+      }],
+      unknownTokenMode: "adaptive",
+      adaptiveAdmission: [positiveAdmission],
+    });
+    await expect(safetyFeedDowngradedEngine.assess(dustBalance({ token: unknownToken }))).resolves.toMatchObject({
+      level: "unsellable",
+      executableByDefault: false,
+    });
+  });
 });
 
 function dustBalance(overrides: Partial<DustBalance> = {}): DustBalance {

@@ -1,8 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { configureSkillRuntimeEnvironment } from "../src/skillRuntimeEnvironment.js";
 
 import * as executionAuthorityModule from "../src/agentWallet/executionAuthority.js";
 import type { AgentWalletLiveGateway, QuoteSwapInput } from "../src/agentWallet/gateway.js";
@@ -1435,6 +1438,7 @@ describe("bundled skill runtime CLI", () => {
       "--max-slippage", "5",
       "--min-net-usd", "0",
       "--native-gas-reserve-usd", "0",
+      "--allow-uneconomic-swaps", "true",
     ], dependencies);
 
     const assets = response["assets"] as {
@@ -3900,6 +3904,566 @@ describe("bundled skill runtime CLI", () => {
     });
     expect(JSON.stringify(result)).not.toMatch(/private-(?:quote|polling)-handle|0x[a-f0-9]{64}/iu);
     expect(JSON.stringify(result)).not.toContain("private quote id must not escape");
+  });
+
+  it("formats ERC-20 destination receive amounts with buyDecimals and fails closed when buyDecimals is missing", async () => {
+    const sessionStore = new LocalPreviewSessionStore({
+      directory: temporaryDirectory(),
+      encryptionKey: "test-skill-runtime-preview-encryption-key",
+      runtimeBindingHash,
+    });
+    const env: NodeJS.ProcessEnv = {
+      SWEEP_DUST_PREVIEW_INTENT_SECRET: "test-skill-runtime-preview-intent-secret",
+    };
+    const tokenRegistry = signedRegistry();
+    const baseUsdcAddress = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" as const;
+    const arbToken = {
+      chainId: 8453,
+      token: "0x1111111111111111111111111111111111111111" as const,
+      symbol: "ARB",
+      decimals: 18,
+      balanceRaw: 5_000_000_000_000_000_000n,
+      humanAmount: "5",
+      usdValue: "12",
+      isDust: true,
+    };
+    const scanner: BalanceScanner = {
+      scan: async () => [arbToken],
+      scanNativeBalances: async () => [{
+        chainId: 8453,
+        symbol: "ETH",
+        amount: "0.02",
+        usdValue: "40",
+        assetId: "eip155:8453/slip44:60",
+      }],
+    };
+    const buildErc20Result = (buyDecimals: number | undefined) => async (
+      input: Parameters<typeof runSweepPipeline>[0],
+    ) => {
+      const base = await runSweepPipeline({
+        ...input,
+        settings: {
+          ...input.settings,
+          destinationToken: "native",
+          destinationSymbol: "ETH",
+        },
+      });
+      const step: SweepPlan["steps"][number] = {
+        type: "swap",
+        chainId: 8453,
+        balance: arbToken,
+        quote: {
+          provider: "metamask-agent-wallet",
+          chainId: 8453,
+          sellToken: arbToken.token,
+          sellSymbol: "ARB",
+          buyToken: baseUsdcAddress,
+          buySymbol: "USDC",
+          ...(buyDecimals !== undefined ? { buyDecimals } : {}),
+          sellAmountRaw: arbToken.balanceRaw,
+          sellAmountHuman: "5",
+          slippagePercent: "0.5",
+          valueRaw: 10_000_000n,
+          minBuyAmountRaw: 9_950_000n,
+          estimatedFeesUsd: "0.05",
+          estimatedGasRaw: 21_000n,
+          expiresAtUnixSeconds: 1_300,
+          agentWalletQuoteId: "private-erc20-quote-handle",
+          raw: "",
+        },
+      };
+      return {
+        ...base,
+        balances: [arbToken],
+        plan: {
+          ...base.plan,
+          policy: {
+            ...base.plan.policy,
+            sweepMode: "single-destination" as const,
+            destinationChainId: 8453,
+            destinationAsset: baseUsdcAddress,
+            destinationSymbol: "USDC",
+          },
+          steps: [step],
+          skipped: [],
+          expectedGrossUsd: "12",
+          expectedEstimatedFeesUsd: "0.05",
+          expectedNetProfitUsd: "11.95",
+        },
+        preview: {
+          ...base.preview,
+          destination: {
+            chainId: 8453,
+            symbol: "USDC",
+          },
+          policyScope: {
+            ...base.preview.policyScope,
+            destinationChainId: 8453,
+            destinationToken: baseUsdcAddress,
+            destinationSymbol: "USDC",
+          },
+          steps: [{
+            admission: "AUTO_ELIGIBLE" as const,
+            type: "swap" as const,
+            chainId: 8453,
+            sellSymbol: "ARB",
+            sellAmountHuman: "5",
+            estimatedUsdValue: "12",
+            buySymbol: "USDC",
+            ...(buyDecimals !== undefined ? { buyDecimals } : {}),
+            expectedBuyAmountRaw: "10000000",
+            minBuyAmountRaw: "9950000",
+            estimatedFeesUsd: "0.05",
+            requiresApproval: true,
+            quoteId: "private-erc20-quote-handle",
+            provider: "metamask-agent-wallet" as const,
+          }],
+          skipped: [],
+        },
+      };
+    };
+
+    const preview = await runSkillRuntimePreview([
+      "--sweep-mode", "single-destination",
+      "--source-chains", "8453",
+      "--destination-chain", "8453",
+      "--destination-token", baseUsdcAddress,
+      "--destination-symbol", "USDC",
+      "--max-per-token-usd", "25",
+      "--max-fee-per-operation-usd", "0.5",
+      "--max-slippage", "5",
+      "--native-gas-reserve-usd", "0.1",
+      "--min-net-usd", "0",
+    ], {
+      env,
+      nowUnixSeconds: 1_000,
+      agentWallet: mockAgentWallet(),
+      scanner,
+      tokenRegistry,
+      sessionStore,
+      runPipeline: buildErc20Result(6),
+    });
+    const assets = preview["assets"] as {
+      groups: Array<{ assets: Array<{ symbol: string; expectedReceive?: { amount: string }; minimumReceive?: { amount: string } }> }>;
+    };
+    const arbRow = assets.groups[0]?.assets.find((item) => item.symbol === "ARB");
+    expect(arbRow?.expectedReceive?.amount).toBe("10");
+    expect(arbRow?.minimumReceive?.amount).toBe("9.95");
+
+    await expect(runSkillRuntimePreview([
+      "--sweep-mode", "single-destination",
+      "--source-chains", "8453",
+      "--destination-chain", "8453",
+      "--destination-token", baseUsdcAddress,
+      "--destination-symbol", "USDC",
+      "--max-per-token-usd", "25",
+      "--max-fee-per-operation-usd", "0.5",
+      "--max-slippage", "5",
+      "--native-gas-reserve-usd", "0.1",
+      "--min-net-usd", "0",
+    ], {
+      env,
+      nowUnixSeconds: 1_000,
+      agentWallet: mockAgentWallet(),
+      scanner,
+      tokenRegistry,
+      sessionStore,
+      runPipeline: buildErc20Result(undefined),
+    })).rejects.toMatchObject({
+      code: "INVARIANT_FAILED",
+      details: { field: "buyDecimals" },
+    });
+  });
+
+  it("supports refine --max-total-fees-usd and --progress-jsonl, rejects interleaved boolean flags and dead preview flags", async () => {
+    const sessionStore = new LocalPreviewSessionStore({
+      directory: temporaryDirectory(),
+      encryptionKey: "test-skill-runtime-preview-encryption-key",
+      runtimeBindingHash,
+    });
+    const env: NodeJS.ProcessEnv = {
+      SWEEP_DUST_PREVIEW_INTENT_SECRET: "test-skill-runtime-preview-intent-secret",
+    };
+    const tokenRegistry = signedRegistry();
+    await expect(runSkillRuntimePreview([
+      ...executePreviewArgs(),
+      "--max-executable-quote-delta-bps", "50",
+    ], {
+      env,
+      nowUnixSeconds: 1_000,
+      agentWallet: mockAgentWallet(),
+      scanner: new StaticDemoScanner(),
+      tokenRegistry,
+      sessionStore,
+    })).rejects.toMatchObject({
+      code: "INVARIANT_FAILED",
+      message: "Unknown bundled skill Preview argument",
+    });
+
+    await runSkillRuntimePreview(executePreviewArgs(), {
+      env,
+      nowUnixSeconds: 1_000,
+      agentWallet: mockAgentWallet(),
+      scanner: new StaticDemoScanner(),
+      tokenRegistry,
+      sessionStore,
+    });
+    const token = pendingPreviewToken(sessionStore, 1_001);
+
+    await expect(runSkillRuntimeRefine([
+      "--preview-intent-token",
+      "--allow-external-token-risk-lookup",
+      token,
+    ], {
+      env,
+      nowUnixSeconds: 1_001,
+      tokenRegistry,
+      sessionStore,
+    })).rejects.toMatchObject({
+      code: "INVARIANT_FAILED",
+      message: "Unknown bundled skill refine argument",
+    });
+
+    const refined = await runSkillRuntimeRefine([
+      "--preview-intent-token", token,
+      "--max-total-fees-usd", "5",
+      "--progress-jsonl",
+    ], {
+      env,
+      nowUnixSeconds: 1_002,
+      agentWallet: mockAgentWallet(),
+      scanner: new StaticDemoScanner(),
+      tokenRegistry,
+      sessionStore,
+    });
+    expect(refined).toMatchObject({
+      summary: {
+        caps: {
+          maxTotalFeesUsd: "5",
+        },
+      },
+      consent: {
+        maxTotalFeesUsd: "5",
+      },
+    });
+  });
+
+  it("never reports executeReady: true in non-auto mode when BYOK unlock is missing, and auto-detects Guard and Encrypted BYOK in auto mode", async () => {
+    const nonAutoEnv = preflightEnv();
+    delete nonAutoEnv["MM_PASSWORD"];
+    const nonAutoResult = await runSkillRuntimePreflight([], {
+      env: {
+        ...nonAutoEnv,
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+      },
+      agentWallet: mockAgentWallet(),
+      tokenRegistry: signedRegistry(),
+    });
+    expect(nonAutoResult).toMatchObject({
+      executeReady: false,
+      checks: {
+        agentWallet: {
+          status: "block",
+        },
+      },
+    });
+
+    const guardWallet = mockAgentWallet();
+    guardWallet.initShow = async () => "walletMode: server-wallet\ntradingMode: guard\n";
+    const autoBaseEnv: NodeJS.ProcessEnv = {
+      ...preflightEnv(),
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "auto",
+    };
+    delete autoBaseEnv["MM_PASSWORD"];
+    delete autoBaseEnv["SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT"];
+
+    const autoGuardAuthority = vi.spyOn(executionAuthorityModule, "agentWalletExecutionAuthority")
+      .mockReturnValue({ verified: true });
+    try {
+      const guardPreflight = await runSkillRuntimePreflight([], {
+        env: autoBaseEnv,
+        agentWallet: guardWallet,
+        tokenRegistry: signedRegistry(),
+      });
+      expect(guardPreflight).toMatchObject({
+        ready: true,
+        executeReady: true,
+        checks: {
+          agentWallet: {
+            status: "pass",
+            walletMode: "server-wallet",
+            passwordRequiredForExecute: false,
+          },
+        },
+      });
+
+      const byokPreflight = await runSkillRuntimePreflight([], {
+        env: autoBaseEnv,
+        agentWallet: mockAgentWallet(),
+        tokenRegistry: signedRegistry(),
+      });
+      expect(byokPreflight).toMatchObject({
+        ready: true,
+        executeReady: true,
+        checks: {
+          agentWallet: {
+            status: "pass",
+            walletMode: "byok",
+            passwordRequiredForExecute: true,
+          },
+        },
+      });
+
+      const unencryptedByokWallet = mockAgentWallet();
+      unencryptedByokWallet.initShow = async () => "walletMode: byok\ntradingMode: guard\nmnemonicEncrypted: false\n";
+      const unencryptedPreflight = await runSkillRuntimePreflight([], {
+        env: autoBaseEnv,
+        agentWallet: unencryptedByokWallet,
+        tokenRegistry: signedRegistry(),
+      });
+      expect(unencryptedPreflight).toMatchObject({
+        executeReady: false,
+        checks: {
+          agentWallet: {
+            status: "block",
+            walletMode: "byok",
+            passwordRequiredForExecute: true,
+          },
+        },
+      });
+
+      const beastWallet = mockAgentWallet();
+      beastWallet.initShow = async () => "walletMode: server-wallet\ntradingMode: beast\n";
+      const beastPreflight = await runSkillRuntimePreflight([], {
+        env: autoBaseEnv,
+        agentWallet: beastWallet,
+        tokenRegistry: signedRegistry(),
+      });
+      expect(beastPreflight).toMatchObject({
+        executeReady: false,
+        checks: {
+          agentWallet: {
+            status: "block",
+            reasonCode: "agent_wallet_guard_mode_required",
+          },
+        },
+      });
+    } finally {
+      autoGuardAuthority.mockRestore();
+    }
+  });
+
+  it("runs cold-start Guard Mode and Encrypted BYOK flows end-to-end without storing MM_PASSWORD or burning consent on non-TTY fail-closed", async () => {
+    const createColdStartEnv = () => {
+      const root = temporaryDirectory();
+      const stateRoot = join(root, "state");
+      const runtimePath = join(root, "skill", "runtime", "sweep-dust-runtime.mjs");
+      mkdirSync(join(root, "skill", "runtime"), { recursive: true });
+      writeFileSync(runtimePath, "export {};\n", "utf8");
+      const env: NodeJS.ProcessEnv = { SWEEP_DUST_HOME: stateRoot };
+      configureSkillRuntimeEnvironment({
+        runtimeUrl: pathToFileURL(runtimePath).href,
+        env,
+        platform: "linux",
+        homeDirectory: join(root, "home"),
+      });
+      return { stateRoot, env };
+    };
+
+    const guardColdStart = createColdStartEnv();
+    const guardWallet = mockAgentWallet();
+    guardWallet.initShow = async () => "walletMode: server-wallet\ntradingMode: guard\n";
+    const tokenRegistry = signedRegistry();
+
+    const authoritySpy = vi.spyOn(executionAuthorityModule, "agentWalletExecutionAuthority")
+      .mockReturnValue({ verified: true });
+    try {
+      const guardPreflight = await runSkillRuntimePreflight([], {
+        env: guardColdStart.env,
+        agentWallet: guardWallet,
+        tokenRegistry,
+      });
+      expect(guardPreflight).toMatchObject({
+        ready: true,
+        executeReady: true,
+        checks: {
+          agentWallet: {
+            walletMode: "server-wallet",
+            passwordRequiredForExecute: false,
+          },
+        },
+      });
+
+      await runSkillRuntimePreview(executePreviewArgs(), {
+        env: guardColdStart.env,
+        nowUnixSeconds: 1_000,
+        agentWallet: guardWallet,
+        scanner: new StaticDemoScanner(),
+        tokenRegistry,
+      });
+      const guardConsent = await runSkillRuntimeConsentWithSharedAuthority([
+        "--confirm", "EXECUTE_REAL_SWAPS",
+      ], {
+        env: guardColdStart.env,
+        nowUnixSeconds: 1_001,
+        tokenRegistry,
+      });
+      const guardExecute = await runSkillRuntimeExecuteWithSharedAuthority([
+        "--consent-proof", guardConsent["consentProof"] as string,
+      ], {
+        env: guardColdStart.env,
+        nowUnixSeconds: 1_002,
+        agentWallet: guardWallet,
+        scanner: new StaticDemoScanner(),
+        tokenRegistry,
+      });
+      expect(guardExecute).toMatchObject({
+        job: { status: "completed" },
+      });
+      const guardSweepId = (guardExecute["job"] as { sweepId: string }).sweepId;
+      const guardStatus = await runSkillRuntimeStatus(["--sweep-id", guardSweepId], {
+        env: guardColdStart.env,
+        nowUnixSeconds: 1_003,
+        agentWallet: guardWallet,
+        scanner: new StaticDemoScanner(),
+        tokenRegistry,
+      });
+      expect(guardStatus).toMatchObject({
+        job: { sweepId: guardSweepId, status: "completed" },
+      });
+
+      const byokColdStart = createColdStartEnv();
+      const byokWallet = mockAgentWallet();
+      await runSkillRuntimePreview(executePreviewArgs(), {
+        env: byokColdStart.env,
+        nowUnixSeconds: 1_000,
+        agentWallet: byokWallet,
+        scanner: new StaticDemoScanner(),
+        tokenRegistry,
+      });
+      const byokConsent = await runSkillRuntimeConsentWithSharedAuthority([
+        "--confirm", "EXECUTE_REAL_SWAPS",
+      ], {
+        env: byokColdStart.env,
+        nowUnixSeconds: 1_001,
+        tokenRegistry,
+      });
+      const consentProof = byokConsent["consentProof"] as string;
+      const sessionStore = new LocalPreviewSessionStore({
+        directory: byokColdStart.env["SWEEP_DUST_PREVIEW_SESSION_DIR"]!,
+        encryptionKey: byokColdStart.env["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]!,
+        runtimeBindingHash: byokColdStart.env["SWEEP_DUST_RUNTIME_BINDING_SHA256"]!,
+      });
+      const consumeSpy = vi.spyOn(sessionStore, "consume");
+
+      await expect(runSkillRuntimeExecuteWithSharedAuthority([
+        "--consent-proof", consentProof,
+      ], {
+        env: byokColdStart.env,
+        nowUnixSeconds: 1_002,
+        agentWallet: byokWallet,
+        scanner: new StaticDemoScanner(),
+        tokenRegistry,
+        sessionStore,
+        promptByokPassword: async () => undefined,
+      })).rejects.toMatchObject({
+        code: "AGENT_WALLET_NOT_READY",
+        message: "Encrypted BYOK execution requires local runtime unlock. Run this execute command directly in your terminal to unlock locally.",
+      });
+      expect(consumeSpy).not.toHaveBeenCalled();
+
+      const byokExecute = await runSkillRuntimeExecuteWithSharedAuthority([
+        "--consent-proof", consentProof,
+      ], {
+        env: byokColdStart.env,
+        nowUnixSeconds: 1_003,
+        agentWallet: byokWallet,
+        scanner: new StaticDemoScanner(),
+        tokenRegistry,
+        sessionStore,
+        promptByokPassword: async () => "tty-only-byok-unlock",
+      });
+      expect(byokExecute).toMatchObject({
+        job: { status: "completed" },
+      });
+      expect(readFileSync(join(byokColdStart.stateRoot, "runtime.env"), "utf8")).not.toContain("MM_PASSWORD");
+      expect(readFileSync(join(byokColdStart.stateRoot, "runtime.env"), "utf8")).not.toContain("tty-only-byok-unlock");
+    } finally {
+      authoritySpy.mockRestore();
+    }
+  });
+
+  it("falls back to on-disk mnemonic.json encryption status in non-auto BYOK preflight when mm init show omits mnemonicEncrypted", async () => {
+    const mmHome = temporaryDirectory();
+    const metamaskDir = join(mmHome, ".metamask");
+    mkdirSync(metamaskDir, { recursive: true });
+    writeFileSync(join(metamaskDir, "mnemonic.json"), JSON.stringify({ data: { encrypted: true } }), "utf8");
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...preflightEnv(),
+      SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+      MM_HOME: mmHome,
+    };
+    const byokWalletWithoutField: AgentWalletLiveGateway = {
+      ...mockAgentWallet(),
+      initShow: async () => "walletMode: byok\ntradingMode: unknown\n",
+      executionCapabilities: async () => ({
+        cliVersion: "8.0.0",
+        cliMajor: 8,
+        quoteIdExecute: true,
+        pollingIdWatch: true,
+        quoteIdStatus: true,
+        quoteStrategy: true,
+        allQuotes: true,
+        transferGasToken: true,
+        smarterSwapRouting: true,
+        gaslessSwap: true,
+        atomicMultiTokenBatch: false,
+        integratorServiceFee: false,
+      }),
+    };
+    const tokenRegistry = signedRegistry();
+    const authoritySpy = vi.spyOn(executionAuthorityModule, "agentWalletExecutionAuthority")
+      .mockReturnValue({ verified: true });
+    try {
+      const encryptedReport = await runSkillRuntimePreflight([], {
+        env: baseEnv,
+        tokenRegistry,
+        agentWallet: byokWalletWithoutField,
+      });
+      expect(encryptedReport).toMatchObject({
+        ready: true,
+        executeReady: true,
+        checks: {
+          agentWallet: {
+            status: "pass",
+            activeWallet: true,
+            walletMode: "byok",
+          },
+        },
+      });
+
+      writeFileSync(join(metamaskDir, "mnemonic.json"), JSON.stringify({ data: { encrypted: false } }), "utf8");
+      const unencryptedReport = await runSkillRuntimePreflight([], {
+        env: baseEnv,
+        tokenRegistry,
+        agentWallet: byokWalletWithoutField,
+      });
+      expect(unencryptedReport).toMatchObject({
+        ready: true,
+        executeReady: false,
+        checks: {
+          agentWallet: {
+            status: "block",
+            activeWallet: false,
+            reasonCode: "agent_wallet_not_ready",
+          },
+        },
+      });
+    } finally {
+      authoritySpy.mockRestore();
+    }
   });
 });
 

@@ -2,10 +2,10 @@
 
 ## Verified Current Boundary
 
-Last checked: 2026-08-11 against the current public Agent Wallet command reference,
-swap/bridge guide, and local `@metamask/agent-wallet` `5.2.0` help.
+Last checked: 2026-12-07 against the current public Agent Wallet command reference,
+swap/bridge guide, and local `@metamask/agent-wallet` `8.0.0` help.
 
-The isolated MetaMask Agent Wallet 5.2.0 probe confirmed strategy-aware
+The isolated MetaMask Agent Wallet `8.0.0` probe confirmed strategy-aware
 `swap quote`, `--all-quotes`, and retained quote-id execution. The reviewed
 quote/execute surface exposes no integrator, affiliate, recipient-split,
 referral, fee-recipient, or service-fee parameter.

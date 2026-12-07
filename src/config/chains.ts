@@ -1,4 +1,4 @@
-import type { ChainConfig } from "../domain/types.js";
+import type { ChainConfig, HexAddress } from "../domain/types.js";
 
 // Production mainnet allowlist for the Sweep Dust Skill. MetaMask Agent Wallet may expose additional
 // EVM testnets, but this product surface intentionally supports mainnets only.
@@ -140,6 +140,25 @@ export function areNativeTokenSymbolsEquivalentForChain(
 ): boolean {
   const symbols = nativeTokenSymbolsForChain(chainId);
   return symbols.has(left.toUpperCase()) && symbols.has(right.toUpperCase());
+}
+
+export function normalizeDestinationTokenAddress(value: string): HexAddress | "native" | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "native" ||
+    lower === "0x0000000000000000000000000000000000000000" ||
+    lower === "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  ) {
+    return "native";
+  }
+  if (/^0x[0-9a-fA-F]{40}$/u.test(trimmed)) {
+    return lower as HexAddress;
+  }
+  return undefined;
 }
 
 function nativeTokenSymbolsForChain(chainId: number): ReadonlySet<string> {

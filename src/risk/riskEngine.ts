@@ -72,6 +72,14 @@ export class ConservativeRiskEngine {
 
       const curated = firstCuratedAssessment(this.curatedAssessments, keys);
       if (curated) {
+        if (
+          this.unknownTokenMode === "adaptive" &&
+          curated.level === "unknown" &&
+          !curated.executableByDefault &&
+          curated.executionEligibility !== "HARD_BLOCKED"
+        ) {
+          return this.assessAdaptiveAdmission(balance, keys);
+        }
         return {
           chainId: balance.chainId,
           token: balance.token,
@@ -100,35 +108,7 @@ export class ConservativeRiskEngine {
     }
 
     if (this.unknownTokenMode === "adaptive") {
-      const admission = firstAdaptiveAdmission(this.adaptiveAdmissionAssessments, keys);
-      if (admission) {
-        if (!tokenRiskAllowsQuoteAndExecution({
-          chainId: balance.chainId,
-          token: balance.token,
-          ...admission,
-        })) {
-          return {
-            chainId: balance.chainId,
-            token: balance.token,
-            ...admission,
-            executableByDefault: false,
-            executionEligibility: "HARD_BLOCKED",
-          };
-        }
-        return {
-          chainId: balance.chainId,
-          token: balance.token,
-          ...admission,
-        };
-      }
-      return {
-        chainId: balance.chainId,
-        token: balance.token,
-        level: "unknown",
-        reasons: ["Adaptive admission blocked: complete positive provider evidence is unavailable"],
-        executableByDefault: false,
-        executionEligibility: "HARD_BLOCKED",
-      };
+      return this.assessAdaptiveAdmission(balance, keys);
     }
 
     return {
@@ -137,6 +117,38 @@ export class ConservativeRiskEngine {
       level: "unknown",
       reasons: ["Token is not allowlisted"],
       executableByDefault: false,
+    };
+  }
+
+  private assessAdaptiveAdmission(balance: DustBalance, keys: string[]): TokenRiskAssessment {
+    const admission = firstAdaptiveAdmission(this.adaptiveAdmissionAssessments, keys);
+    if (admission) {
+      if (!tokenRiskAllowsQuoteAndExecution({
+        chainId: balance.chainId,
+        token: balance.token,
+        ...admission,
+      })) {
+        return {
+          chainId: balance.chainId,
+          token: balance.token,
+          ...admission,
+          executableByDefault: false,
+          executionEligibility: "HARD_BLOCKED",
+        };
+      }
+      return {
+        chainId: balance.chainId,
+        token: balance.token,
+        ...admission,
+      };
+    }
+    return {
+      chainId: balance.chainId,
+      token: balance.token,
+      level: "unknown",
+      reasons: ["Adaptive admission blocked: complete positive provider evidence is unavailable"],
+      executableByDefault: false,
+      executionEligibility: "HARD_BLOCKED",
     };
   }
 }
@@ -207,15 +219,24 @@ function riskLevelRank(level: RiskLevel): number {
 
 function isCuratedRiskEntry(entry: RiskTokenEntry): entry is Exclude<RiskTokenEntry, string> {
   return typeof entry !== "string" &&
-    (entry.level !== undefined || entry.reasons !== undefined || entry.executableByDefault !== undefined);
+    (
+      entry.level !== undefined ||
+      entry.reasons !== undefined ||
+      entry.executableByDefault !== undefined ||
+      entry.executionEligibility !== undefined
+    );
 }
 
 function curatedAssessment(entry: Exclude<RiskTokenEntry, string>): Omit<TokenRiskAssessment, "chainId" | "token"> {
   const level = entry.level ?? "safe";
+  const defaultExecutable =
+    entry.executionEligibility === "HARD_BLOCKED" || entry.executionEligibility === "TECHNICALLY_UNAVAILABLE"
+      ? false
+      : level === "safe";
   return {
     level,
     reasons: entry.reasons && entry.reasons.length > 0 ? [...entry.reasons] : [defaultReason(level)],
-    executableByDefault: entry.executableByDefault ?? level === "safe",
+    executableByDefault: entry.executableByDefault ?? defaultExecutable,
     ...(entry.executionEligibility ? { executionEligibility: entry.executionEligibility } : {}),
   };
 }

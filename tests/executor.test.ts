@@ -3035,9 +3035,53 @@ txHash: 0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
       ["executeQuote", "consolidation-local-b"],
     ]);
     expect(result).toMatchObject({
-      status: "failed",
+      status: "partially_completed",
       errors: ["agent_wallet_execution_failed"],
       agentWalletQuoteIds: ["consolidation-local-a", "consolidation-local-b"],
+      completedAgentWalletQuoteIds: ["consolidation-local-a"],
+      executionGroupTotalCount: 1,
+      executionGroupCompletedCount: 0,
+      executionGroupFailedCount: 1,
+      executionGroupRemainingCount: 0,
+    });
+  });
+
+  it("returns partially_completed when a multi-step consolidation group fails before submission after step 1 completed", async () => {
+    const fake = new FakeAgentWallet();
+    fake.executeResults = [pendingRequest({ pollingId: "poll-local-a", status: "COMPLETED" })];
+    fake.swapStatusResults = ["status: COMPLETED\n"];
+    let nowMs = 0;
+    const executor = new SweepExecutor(
+      fake,
+      new InMemoryStatusStore(),
+      undefined,
+      { nowMs: () => nowMs },
+    );
+    const plan = sourceNativeConsolidationPlan();
+    plan.steps[1]!.quote.expiresAtUnixSeconds = 1_505;
+    let callCount = 0;
+    const originalExecuteQuote = fake.executeQuote.bind(fake);
+    fake.executeQuote = async (quoteId, binding, options) => {
+      callCount += 1;
+      const response = await originalExecuteQuote(quoteId, binding, options);
+      if (callCount === 1) {
+        nowMs = 6_000;
+      }
+      return response;
+    };
+
+    const result = await executor.execute(
+      "sweep-consolidation-partial-expiry",
+      plan,
+      1_500,
+      true,
+      executeBindingForPlan(plan),
+    );
+
+    expect(result).toMatchObject({
+      status: "partially_completed",
+      completedAgentWalletQuoteIds: ["consolidation-local-a"],
+      errors: ["agent_wallet_quote_expired"],
       executionGroupTotalCount: 1,
       executionGroupCompletedCount: 0,
       executionGroupFailedCount: 1,

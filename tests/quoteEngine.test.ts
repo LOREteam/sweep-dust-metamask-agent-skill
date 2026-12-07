@@ -1411,6 +1411,50 @@ quote:
     });
   });
 
+  it("preserves buyDecimals from typed quote or raw JSON destAsset and rejects mismatched toAssetId", async () => {
+    const targetErc20 = "0x1789e0043623282d5dcc7f213d703c6d8bafbb04" as const;
+    const erc20Policy = sweepPolicy({
+      destinationChainId: 1,
+      destinationAsset: targetErc20,
+      destinationSymbol: "LINEA",
+    });
+    const fake = new FakeAgentWallet([
+      agentWalletQuote({
+        toSymbol: "LINEA",
+        toAssetId: `eip155:1/erc20:${targetErc20}`,
+        buyDecimals: 18,
+      }),
+      agentWalletQuote({
+        toSymbol: "USDC",
+        toAssetId: `eip155:1/erc20:${targetErc20}`,
+        raw: JSON.stringify({
+          destAssetAmount: "1000000",
+          minDestAssetAmount: "990000",
+          destAsset: { decimals: 6 },
+          feeData: { gas: { usd: "0.01" } },
+        }),
+      }),
+      agentWalletQuote({
+        toSymbol: "LINEA",
+        toAssetId: "eip155:1/slip44:60",
+      }),
+    ]);
+
+    const engine = new QuoteEngine(fake);
+    const first = await engine.quote(dustBalance(), erc20Policy);
+    expect(first.buyToken).toBe(targetErc20);
+    expect(first.buySymbol).toBe("LINEA");
+    expect(first.buyDecimals).toBe(18);
+
+    const second = await engine.quote(dustBalance(), erc20Policy);
+    expect(second.buyDecimals).toBe(6);
+
+    await expect(engine.quote(dustBalance(), erc20Policy)).rejects.toMatchObject({
+      code: "AGENT_WALLET_PARSE_FAILED",
+      details: { field: "route" },
+    });
+  });
+
 });
 
 function aliasedAllQuotesAgentWalletQuote(): AgentWalletQuote {

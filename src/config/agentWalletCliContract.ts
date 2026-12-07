@@ -1,4 +1,12 @@
-export const REVIEWED_AGENT_WALLET_CLI_VERSION = "5.2.0";
+export const REVIEWED_AGENT_WALLET_CLI_VERSION = "8.0.0";
+export const REVIEWED_AGENT_WALLET_CLI_VERSIONS = ["8.0.0", "6.0.0", "6.1.3"] as const;
+
+export function isReviewedAgentWalletCliVersion(
+  version: string | undefined,
+): version is (typeof REVIEWED_AGENT_WALLET_CLI_VERSIONS)[number] {
+  return typeof version === "string"
+    && (REVIEWED_AGENT_WALLET_CLI_VERSIONS as readonly string[]).includes(version);
+}
 
 export function parseAgentWalletCliVersion(versionOutput: string): string | undefined {
   const packageVersions = [

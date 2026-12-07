@@ -847,6 +847,90 @@ describe("planner", () => {
     expect(parseUint256DecimalString((1n << 256n).toString())).toBeUndefined();
     expect(parseUint256DecimalString("1.0")).toBeUndefined();
   });
+
+  it("skips candidates that would exceed policy.maxTotalFeesUsd and skips swapping ERC-20 destination onto itself", () => {
+    const tokenB = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as const;
+    const tokenC = "0xcccccccccccccccccccccccccccccccccccccccc" as const;
+    const policy = {
+      userAccount: "0x1111111111111111111111111111111111111111" as const,
+      recipient: "0x1111111111111111111111111111111111111111" as const,
+      sweepMode: "single-destination" as const,
+      sourceChainIds: [1],
+      nativeGasFundingChainIds: [1],
+      destinationChainId: 1,
+      destinationAsset: tokenA,
+      destinationSymbol: "USDC",
+      tokenPermissions: [
+        {
+          chainId: 1,
+          token: tokenA,
+          symbol: "USDC",
+          decimals: 6,
+          maxAmountRaw: 100n,
+          maxUsdValue: "2.10",
+        },
+        {
+          chainId: 1,
+          token: tokenB,
+          symbol: "DAI",
+          decimals: 6,
+          maxAmountRaw: 100n,
+          maxUsdValue: "2.10",
+        },
+        {
+          chainId: 1,
+          token: tokenC,
+          symbol: "UNI",
+          decimals: 6,
+          maxAmountRaw: 100n,
+          maxUsdValue: "2.10",
+        },
+      ],
+      routerPermissions: [],
+      bridgePermissions: [],
+      maxTotalSweepUsd: "10",
+      maxGasAndFeesUsd: "0.20",
+      maxTotalFeesUsd: "0.10",
+      minNetProfitUsd: "0",
+      expiry: {
+        validAfterUnixSeconds: 1_000,
+        validUntilUnixSeconds: 2_000,
+        maxExecutions: 1,
+      },
+    };
+
+    const plan = createSweepPlan(policy, [
+      {
+        balance: dustBalance({ token: tokenA, symbol: "USDC" }),
+        risk: tokenRisk({ token: tokenA }),
+        quote: normalizedQuote({ agentWalletQuoteId: "q-self", buyToken: tokenA, buySymbol: "USDC", estimatedFeesUsd: "0.01" }),
+      },
+      {
+        balance: dustBalance({ token: tokenB, symbol: "DAI" }),
+        risk: tokenRisk({ token: tokenB }),
+        quote: normalizedQuote({ agentWalletQuoteId: "q-b", sellToken: tokenB, sellSymbol: "DAI", buyToken: tokenA, buySymbol: "USDC", estimatedFeesUsd: "0.06" }),
+      },
+      {
+        balance: dustBalance({ token: tokenC, symbol: "UNI" }),
+        risk: tokenRisk({ token: tokenC }),
+        quote: normalizedQuote({ agentWalletQuoteId: "q-c", sellToken: tokenC, sellSymbol: "UNI", buyToken: tokenA, buySymbol: "USDC", estimatedFeesUsd: "0.06" }),
+      },
+    ]);
+
+    expect(plan.steps.map((step) => step.quote.agentWalletQuoteId)).toEqual(["q-b"]);
+    expect(plan.skipped).toEqual([
+      expect.objectContaining({
+        token: tokenA,
+        code: "unsupported",
+        diagnosticCode: "unsupported",
+      }),
+      expect.objectContaining({
+        token: tokenC,
+        code: "policy",
+        diagnosticCode: "policy_fee_cap",
+      }),
+    ]);
+  });
 });
 
 function normalizeDecimal(value: string): string {

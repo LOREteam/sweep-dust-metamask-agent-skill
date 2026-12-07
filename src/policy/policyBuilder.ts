@@ -38,6 +38,7 @@ export function buildPolicy(
     bridgePermissions: [],
     maxTotalSweepUsd: request.maxTotalSweepUsd,
     maxGasAndFeesUsd: request.maxGasAndFeesUsd,
+    ...(request.maxTotalFeesUsd !== undefined ? { maxTotalFeesUsd: request.maxTotalFeesUsd } : {}),
     minNetProfitUsd: request.minNetProfitUsd,
     allowUneconomicSwaps: request.allowUneconomicSwaps === true,
     quoteStrategy: [...(request.quoteStrategy ?? [])],

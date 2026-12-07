@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { SweepDustError } from "../domain/errors.js";
 
@@ -14,6 +15,15 @@ export function agentWalletRuntimeEnv(
     realpath?: (path: string) => string;
   } = {},
 ): NodeJS.ProcessEnv {
+  const explicitByokHome = env["SWEEP_DUST_BYOK_MM_HOME"]?.trim();
+  if (
+    env["SWEEP_DUST_RUNTIME_KIND"]?.trim() === "skill-bundled"
+    && !explicitByokHome
+    && options.forceByokProfile !== true
+  ) {
+    return env;
+  }
+
   const useByokProfile = options.forceByokProfile === true ||
     env["SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE"]?.trim() === existingWalletExecutionMode;
   if (!useByokProfile) {
@@ -22,12 +32,21 @@ export function agentWalletRuntimeEnv(
 
   const cwd = options.cwd ?? process.cwd();
   const platform = options.platform ?? process.platform;
-  const byokHome = resolve(cwd, env["SWEEP_DUST_BYOK_MM_HOME"]?.trim() || ".mm-home-byok");
+  const byokHome = resolve(cwd, explicitByokHome || ".mm-home-byok");
   const existingHome = env.MM_HOME?.trim();
   const resolvedExistingHome = existingHome ? resolve(cwd, existingHome) : undefined;
   const canonicalize = options.realpath ?? realpathSync.native;
   if (resolvedExistingHome && overlappingProfilePaths(resolvedExistingHome, byokHome, platform)) {
     throwProfileNotIsolated();
+  }
+
+  const defaultExistingProfiles = resolvedExistingHome
+    ? []
+    : defaultMetaMaskProfilePaths(env, cwd, platform);
+  for (const defaultProfile of defaultExistingProfiles) {
+    if (overlappingProfilePaths(defaultProfile, byokHome, platform)) {
+      throwProfileNotIsolated();
+    }
   }
 
   const canonicalByokHome = canonicalProfilePath(byokHome, canonicalize);
@@ -39,10 +58,51 @@ export function agentWalletRuntimeEnv(
     throwProfileNotIsolated();
   }
 
+  for (const defaultProfile of defaultExistingProfiles) {
+    let canonicalDefaultProfile: string | undefined;
+    try {
+      canonicalDefaultProfile = canonicalProfilePath(defaultProfile, canonicalize);
+    } catch (error) {
+      if (isSandboxAccessError(error)) {
+        continue;
+      }
+      throw error;
+    }
+    if (overlappingProfilePaths(canonicalDefaultProfile, canonicalByokHome, platform)) {
+      throwProfileNotIsolated();
+    }
+  }
+
   return {
     ...env,
     MM_HOME: canonicalByokHome,
   };
+}
+
+function defaultMetaMaskProfilePaths(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  platform: NodeJS.Platform,
+): string[] {
+  const candidates = [env.HOME?.trim(), env.USERPROFILE?.trim(), homedir()]
+    .filter((value): value is string => Boolean(value && value.length > 0))
+    .map((base) => join(resolve(cwd, base), ".metamask"));
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const candidate of candidates) {
+    const key = platform === "win32" ? candidate.toLowerCase() : candidate;
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(candidate);
+    }
+  }
+  return unique;
+}
+
+function isSandboxAccessError(error: unknown): boolean {
+  return error instanceof SweepDustError
+    && error.code === "AGENT_WALLET_NOT_READY"
+    && (error.details as { blocker?: unknown } | undefined)?.blocker === "byok_profile_isolation_unverified";
 }
 
 function throwProfileNotIsolated(): never {

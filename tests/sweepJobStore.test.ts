@@ -11,6 +11,7 @@ import {
   jobStatusFromExecutionResult,
   markSweepJobFailedOrUncertain,
   mergeSweepJobExecutionAttempt,
+  readSweepJobs,
   sweepJobSubmissionStateUnknown,
 } from "../src/jobs/sweepJobStore.js";
 import { SweepDustError } from "../src/domain/errors.js";
@@ -981,6 +982,51 @@ describe("jobStatusFromExecutionResult", () => {
     expect(jobStatusFromExecutionResult(result("failed"))).toBe("failed");
     expect(jobStatusFromExecutionResult(result("expired"))).toBe("failed");
     expect(jobStatusFromExecutionResult(result("cancelled"))).toBe("cancelled");
+  });
+
+  it("rejects plaintext JSONL job lines when an encryption key is configured", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-jobs-plaintext-downgrade-"));
+    const filePath = join(dir, "jobs.jsonl");
+    writeFileSync(filePath, `${JSON.stringify(jobSnapshot())}\n`, "utf8");
+
+    expect(() => readSweepJobs(filePath, { encryptionKey: "test-local-state-encryption-key" }))
+      .toThrow("JSONL payload could not be decrypted");
+    expect(() => new FileSweepJobStore(filePath, () => 100, { encryptionKey: "test-local-state-encryption-key" }))
+      .toThrow("JSONL payload could not be decrypted");
+  });
+
+  it("accepts verified-installed-cli execution authority provenance without a public key fingerprint", () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), "sweep-jobs-cli-provenance-")), "jobs.jsonl");
+    const store = new FileSweepJobStore(filePath, () => 100);
+    const provenance = {
+      source: "verified-installed-cli" as const,
+      packageName: "@metamask/agent-wallet",
+      packageVersion: "8.0.0",
+      platform: "win32",
+      architecture: "x64",
+      nodeRuntime: "24.0.0",
+      keyId: "verified-installed-cli-8.0.0",
+      validFromUnixSeconds: 1,
+      validUntilUnixSeconds: 2_000_000_000,
+      sequence: 1,
+      fileCount: 2,
+      totalByteLength: 200,
+      manifestSha256: "c".repeat(64),
+    };
+    store.reserveExecution({
+      sweepId: "sweep-cli-provenance",
+      mode: "execute",
+      idempotencyKey: "attempt-cli-provenance",
+      previewIntentHash: "a".repeat(64),
+      tokenRegistryHash: "b".repeat(64),
+      executionAuthorityProvenance: provenance,
+      userAccount: "pending",
+      sourceChainIds: [8453],
+      destinationChainId: 8453,
+      destinationSymbol: "ETH",
+    });
+
+    expect(new FileSweepJobStore(filePath).get("sweep-cli-provenance")?.executionAuthorityProvenance).toEqual(provenance);
   });
 });
 

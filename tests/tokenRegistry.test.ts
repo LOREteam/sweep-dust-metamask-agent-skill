@@ -181,11 +181,11 @@ describe("loadTokenRegistry", () => {
     expect(() => loadTokenRegistry(registryPath)).toThrow("bounded regular file");
   });
 
-  it("allows the explicit local preflight override to be detected", () => {
+  it("unconditionally requires a signed token registry for real execution", () => {
     expect(signedTokenRegistryRequiredForExecute({})).toBe(true);
-    expect(signedTokenRegistryRequiredForExecute({ SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE: "false" })).toBe(false);
-    expect(signedTokenRegistryRequiredForExecute({ SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE: "0" })).toBe(false);
-    expect(signedTokenRegistryRequiredForExecute({ SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE: "no" })).toBe(false);
+    expect(signedTokenRegistryRequiredForExecute({ SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE: "false" })).toBe(true);
+    expect(signedTokenRegistryRequiredForExecute({ SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE: "0" })).toBe(true);
+    expect(signedTokenRegistryRequiredForExecute({ SWEEP_DUST_REQUIRE_SIGNED_TOKEN_REGISTRY_FOR_EXECUTE: "no" })).toBe(true);
   });
 
   it("does not let the local preflight override bypass execute registry guards", () => {
@@ -693,5 +693,31 @@ describe("tokenRegistryRiskSummary", () => {
       executableByDefault: 1,
       blockedByDefault: 1,
     });
+  });
+
+  it("rejects non-Ed25519 public keys when verifying token registry signatures", () => {
+    const directory = mkdtempSync(join(tmpdir(), "sweep-registry-non-ed25519-"));
+    const registryPath = join(directory, "token-registry.json");
+    const rawRegistry = JSON.stringify([
+      {
+        chainId: 59144,
+        token: "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+        symbol: "LINEA",
+        decimals: 18,
+      },
+    ]);
+    writeFileSync(registryPath, rawRegistry, "utf8");
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    writeFileSync(`${registryPath}.sig.json`, JSON.stringify({
+      alg: "ed25519",
+      registrySha256: createHash("sha256").update(rawRegistry).digest("hex"),
+      registryByteLength: Buffer.byteLength(rawRegistry),
+      signedAtUnixSeconds: 1_700_000_000,
+      signature: Buffer.alloc(64, 1).toString("base64"),
+    }), "utf8");
+
+    expect(() => loadTokenRegistryWithMetadata(registryPath, { publicKeyPem }))
+      .toThrow("Token registry public key must use Ed25519");
   });
 });

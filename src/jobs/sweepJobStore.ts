@@ -1032,7 +1032,7 @@ function parseJsonlJobPayload(line: string, localStateOptions: LocalStateOptions
 
 function jsonlPayloadOptions(localStateOptions: LocalStateOptions) {
   return {
-    ...(localStateOptions.encryptionKey ? { encryptionKey: localStateOptions.encryptionKey } : {}),
+    ...(localStateOptions.encryptionKey !== undefined ? { encryptionKey: localStateOptions.encryptionKey } : {}),
     format: jsonlJobPayloadFormat,
     missingKeyMessage: jsonlPayloadMissingKeyMessage,
     wrongKeyMessage: jsonlPayloadWrongKeyMessage,
@@ -1120,7 +1120,8 @@ function isSafeExecutionAuthorityProvenance(value: unknown): value is SweepJobEx
   if (!isRecord(value)) {
     return false;
   }
-  const exactKeys = [
+  const source = value["source"];
+  const commonRequiredKeys = [
     "source",
     "packageName",
     "packageVersion",
@@ -1128,29 +1129,53 @@ function isSafeExecutionAuthorityProvenance(value: unknown): value is SweepJobEx
     "architecture",
     "nodeRuntime",
     "keyId",
-    "validFromUnixSeconds",
-    "validUntilUnixSeconds",
-    "sequence",
     "fileCount",
     "totalByteLength",
     "manifestSha256",
-    "publicKeyFingerprintSha256",
   ];
-  if (Object.keys(value).length !== exactKeys.length || exactKeys.some((key) => !(key in value))) {
+  const bundleTimelineKeys = ["validFromUnixSeconds", "validUntilUnixSeconds", "sequence"];
+  const signedBundleKeys = [...commonRequiredKeys, ...bundleTimelineKeys, "publicKeyFingerprintSha256"];
+  const allowedKeys = source === "installed-signed-bundle"
+    ? new Set(signedBundleKeys)
+    : new Set([...commonRequiredKeys, ...bundleTimelineKeys]);
+  const keys = Object.keys(value);
+  if (keys.some((key) => !allowedKeys.has(key))) {
+    return false;
+  }
+  const requiredKeys = source === "installed-signed-bundle" ? signedBundleKeys : commonRequiredKeys;
+  if (requiredKeys.some((key) => !(key in value))) {
     return false;
   }
   const boundedText = (field: string): boolean =>
     typeof value[field] === "string" && (value[field] as string).length > 0 && (value[field] as string).length <= 128;
-  return value["source"] === "installed-signed-bundle"
-    && ["packageName", "packageVersion", "platform", "architecture", "nodeRuntime", "keyId"].every(boundedText)
-    && ["validFromUnixSeconds", "validUntilUnixSeconds", "sequence", "fileCount", "totalByteLength"].every(
-      (field) => Number.isSafeInteger(value[field]) && (value[field] as number) > 0,
+  const positiveInt = (field: string): boolean =>
+    Number.isSafeInteger(value[field]) && (value[field] as number) > 0;
+  const hasAnyTimeline = bundleTimelineKeys.some((key) => key in value);
+  if (
+    hasAnyTimeline &&
+    (
+      !bundleTimelineKeys.every((key) => key in value && positiveInt(key)) ||
+      (value["validUntilUnixSeconds"] as number) <= (value["validFromUnixSeconds"] as number)
     )
-    && (value["validUntilUnixSeconds"] as number) > (value["validFromUnixSeconds"] as number)
+  ) {
+    return false;
+  }
+  const validSource =
+    source === "installed-signed-bundle" ||
+    source === "verified-installed-cli" ||
+    source === "local-operator-policy";
+  return validSource
+    && ["packageName", "packageVersion", "platform", "architecture", "nodeRuntime", "keyId"].every(boundedText)
+    && ["fileCount", "totalByteLength"].every(positiveInt)
     && typeof value["manifestSha256"] === "string"
     && /^[a-f0-9]{64}$/u.test(value["manifestSha256"] as string)
-    && typeof value["publicKeyFingerprintSha256"] === "string"
-    && /^[a-f0-9]{64}$/u.test(value["publicKeyFingerprintSha256"] as string);
+    && (
+      source !== "installed-signed-bundle" ||
+      (
+        typeof value["publicKeyFingerprintSha256"] === "string" &&
+        /^[a-f0-9]{64}$/u.test(value["publicKeyFingerprintSha256"] as string)
+      )
+    );
 }
 
 function cloneAssetOutcomes(outcomes: SweepAssetExecutionOutcome[]): SweepAssetExecutionOutcome[] {

@@ -43,6 +43,7 @@ export type AgentWalletExecutionFailureCode =
   | "agent_wallet_mfa_rejected"
   | "agent_wallet_mfa_expired"
   | "agent_wallet_mfa_not_emitted"
+  | "agent_wallet_execution_timeout"
   | "agent_wallet_user_cancelled"
   | "agent_wallet_execute_handle_missing"
   | "agent_wallet_backend_auth_refresh_failed"
@@ -316,7 +317,10 @@ function isAgentWalletQuoteSecurityWarning(error: unknown): boolean {
   return field === "securityWarning";
 }
 
-export function classifyAgentWalletExecutionFailure(error: unknown): AgentWalletExecutionFailureCode {
+export function classifyAgentWalletExecutionFailure(
+  error: unknown,
+  options?: { executionBoundary?: "guard-mode" | "existing-wallet-local-bounded" },
+): AgentWalletExecutionFailureCode {
   const text = collectFailureText(error).toLowerCase();
   const structuredCodeResult = classifyExecutionFailureCodes(collectFailureCodes(error));
   if (structuredCodeResult) {
@@ -341,6 +345,26 @@ export function classifyAgentWalletExecutionFailure(error: unknown): AgentWallet
   ) {
     return "agent_wallet_route_unsupported";
   }
+  if (text.includes("mfa") && (text.includes("reject") || text.includes("denied") || text.includes("declined"))) {
+    return "agent_wallet_mfa_rejected";
+  }
+  if (text.includes("mfa") && (text.includes("expired") || text.includes("timeout") || text.includes("timed out"))) {
+    return "agent_wallet_mfa_expired";
+  }
+  if (
+    text.includes("command timed out") ||
+    text.includes("timed out after") ||
+    text.includes("etimedout")
+  ) {
+    if (
+      options?.executionBoundary === "guard-mode" ||
+      text.includes("wallet requests watch") ||
+      text.includes("guard mode")
+    ) {
+      return "agent_wallet_mfa_expired";
+    }
+    return "agent_wallet_execution_timeout";
+  }
   if (text.includes("policy evaluation") && (text.includes("could not be completed") || text.includes("retry"))) {
     return "agent_wallet_policy_evaluation_failed";
   }
@@ -357,24 +381,12 @@ export function classifyAgentWalletExecutionFailure(error: unknown): AgentWallet
   if (text.includes("quote") && (text.includes("expired") || text.includes("stale"))) {
     return "agent_wallet_quote_expired";
   }
-  if (text.includes("mfa") && (text.includes("reject") || text.includes("denied") || text.includes("declined"))) {
-    return "agent_wallet_mfa_rejected";
-  }
-  if (text.includes("mfa") && (text.includes("expired") || text.includes("timeout") || text.includes("timed out"))) {
-    return "agent_wallet_mfa_expired";
-  }
   if (
     text.includes("execute output did not include pollingid") ||
     text.includes("native agent wallet execute output did not include pollingid") ||
     text.includes("missing polling id for mfa request")
   ) {
     return "agent_wallet_execute_handle_missing";
-  }
-  if (
-    text.includes("command timed out") ||
-    text.includes("timed out after")
-  ) {
-    return "agent_wallet_mfa_expired";
   }
   if (
     text.includes("not authenticated") ||

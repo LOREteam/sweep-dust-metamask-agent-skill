@@ -1,10 +1,11 @@
-import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { buildReleaseBundle } from "../src/cli/releaseBundle.js";
-import { verifyReleaseBundle } from "../src/cli/releaseBundleVerifier.js";
+import { runReleaseBundleVerifyCli, verifyReleaseBundle } from "../src/cli/releaseBundleVerifier.js";
 import { createBundleRoot, updateOuterManifestFile } from "./helpers/releaseBundleFixture.js";
 
 describe("release bundle verifier", () => {
@@ -23,7 +24,7 @@ describe("release bundle verifier", () => {
     expect(report.fileCount).toBe(bundle.fileCount);
     expect(report.checks.every((check) => check.status === "pass")).toBe(true);
     expect(JSON.parse(readFileSync(bundle.manifestPath, "utf8"))).toMatchObject({
-      executionMode: "quote-only",
+      executionMode: "guard-mode-consent-bound",
       requiresExternalAgentWalletAuthority: true,
     });
   });
@@ -209,7 +210,7 @@ describe("release bundle verifier", () => {
     updateOuterManifestFile(bundle.packagePath, runtimePath);
     updateOuterManifestFile(bundle.packagePath, "skills/sweep-dust/runtime/runtime-manifest.json");
 
-    const report = verifyReleaseBundle({ bundleDir: bundle.packagePath });
+    const report = verifyReleaseBundle({ bundleDir: bundle.packagePath, reviewedRootDir: rootDir });
 
     expect(report.ok).toBe(false);
     expect(report.checks).toContainEqual({
@@ -217,6 +218,88 @@ describe("release bundle verifier", () => {
       status: "fail",
       message: "Bundled skill runtime differs from the reviewed local runtime artifact.",
     });
+  });
+
+  it("verifies a detached bundle outside the repository tree without --root and checks token-registry files when --root is supplied", () => {
+    const rootDir = createBundleRoot();
+    const detachedOutDir = mkdtempSync(join(tmpdir(), "sweep-detached-bundle-"));
+    const bundle = buildReleaseBundle({
+      rootDir,
+      outputDir: detachedOutDir,
+      generatedAtUnixSeconds: 796,
+    });
+
+    expect(verifyReleaseBundle({ bundleDir: bundle.packagePath }).ok).toBe(true);
+    expect(verifyReleaseBundle({ bundleDir: bundle.packagePath, reviewedRootDir: rootDir }).ok).toBe(true);
+
+    const otherRoot = createBundleRoot();
+    writeFileSync(
+      join(otherRoot, "skills", "sweep-dust", "config", "token-registry.json"),
+      "[]\n",
+      "utf8",
+    );
+    const mismatchedRootReport = verifyReleaseBundle({
+      bundleDir: bundle.packagePath,
+      reviewedRootDir: otherRoot,
+    });
+    expect(mismatchedRootReport.ok).toBe(false);
+    expect(mismatchedRootReport.checks).toContainEqual({
+      id: "skill-runtime-boundaries",
+      status: "fail",
+      message: "Bundled skill runtime differs from the reviewed local runtime artifact.",
+    });
+  });
+
+  it("rejects a self-signed registry with an unpinned Ed25519 key even when detached", () => {
+    const rootDir = createBundleRoot();
+    const bundle = buildReleaseBundle({
+      rootDir,
+      outputDir: join(rootDir, ".release"),
+      generatedAtUnixSeconds: 797,
+    });
+    const registry = Buffer.from("[]\n", "utf8");
+    const rogueKeys = generateKeyPairSync("ed25519");
+    writeFileSync(join(bundle.packagePath, "skills", "sweep-dust", "config", "token-registry.json"), registry);
+    writeFileSync(
+      join(bundle.packagePath, "skills", "sweep-dust", "config", "token-registry.json.sig.json"),
+      JSON.stringify({
+        alg: "ed25519",
+        registrySha256: createHash("sha256").update(registry).digest("hex"),
+        registryByteLength: registry.byteLength,
+        signedAtUnixSeconds: 1_700_000_000,
+        signature: sign(null, registry, rogueKeys.privateKey).toString("base64"),
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(bundle.packagePath, "skills", "sweep-dust", "config", "token-registry-public.pem"),
+      rogueKeys.publicKey.export({ type: "spki", format: "pem" }),
+    );
+    updateInnerRuntimeManifestFile(bundle.packagePath, "config/token-registry.json");
+    updateInnerRuntimeManifestFile(bundle.packagePath, "config/token-registry.json.sig.json");
+    updateInnerRuntimeManifestFile(bundle.packagePath, "config/token-registry-public.pem");
+    updateOuterManifestFile(bundle.packagePath, "skills/sweep-dust/config/token-registry.json");
+    updateOuterManifestFile(bundle.packagePath, "skills/sweep-dust/config/token-registry.json.sig.json");
+    updateOuterManifestFile(bundle.packagePath, "skills/sweep-dust/config/token-registry-public.pem");
+    updateOuterManifestFile(bundle.packagePath, "skills/sweep-dust/runtime/runtime-manifest.json");
+
+    const report = verifyReleaseBundle({ bundleDir: bundle.packagePath });
+
+    expect(report.ok).toBe(false);
+    expect(report.checks).toContainEqual({
+      id: "skill-registry-signature",
+      status: "fail",
+      message: "Bundled token registry, signature, or shipped Ed25519 public key is invalid.",
+    });
+  });
+
+  it("enforces strict --flag parsing in the bundle verify CLI", () => {
+    expect(() => runReleaseBundleVerifyCli({ argv: ["--root", "."] }))
+      .toThrow("requires --bundle <path>");
+    expect(() => runReleaseBundleVerifyCli({ argv: ["positional-path"] }))
+      .toThrow("requires --bundle <path> and optional --root <path>");
+    expect(() => runReleaseBundleVerifyCli({ argv: ["--bundle", "--root"] }))
+      .toThrow("accepts only unique --bundle <path> and --root <path>");
   });
 
   it("rejects permissions that enable third-party execution even when the outer manifest is updated", () => {

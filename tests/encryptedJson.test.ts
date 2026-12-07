@@ -75,6 +75,16 @@ describe("encrypted JSON envelope", () => {
     expect(isEncryptedJsonEnvelope(legacy, format)).toBe(true);
     expect(parseMaybeEncryptedJson(JSON.stringify(legacy), options)).toEqual({ secret: "legacy" });
   });
+
+  it("rejects plaintext JSON when an encryption key is configured", () => {
+    expect(() => parseMaybeEncryptedJson(JSON.stringify({ plaintext: true }), options))
+      .toThrow("wrong key or malformed envelope");
+    expect(parseMaybeEncryptedJson(JSON.stringify({ plaintext: true }), {
+      format,
+      missingKeyMessage: options.missingKeyMessage,
+      wrongKeyMessage: options.wrongKeyMessage,
+    })).toEqual({ plaintext: true });
+  });
 });
 
 function legacyEnvelope(value: unknown, key: string, envelopeFormat: string): object {

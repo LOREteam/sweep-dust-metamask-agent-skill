@@ -1,3 +1,4 @@
+import { isReviewedAgentWalletCliVersion } from "../config/agentWalletCliContract.js";
 import type {
   AgentWalletExecutionGateway,
   AgentWalletExecutionCapabilities,
@@ -71,7 +72,7 @@ export interface CliPreflightResult {
     executionMode: "quote-only" | "unavailable";
     description: string;
     capabilitySummary: {
-      reviewedCliMajor: 5 | null;
+      reviewedCliMajor: number | null;
       quoteHandlesReady: boolean;
       statusPollingReady: boolean;
       sequentialFallback: true;
@@ -119,7 +120,7 @@ export async function buildCliPreflight(input: CliPreflightInput): Promise<CliPr
   const checks: CliPreflightCheck[] = [];
   const blockers: string[] = [];
   const warnings: string[] = [];
-  const executionAuthority = agentWalletExecutionAuthority();
+  const executionAuthority = agentWalletExecutionAuthority(input.env);
 
   if (!executionAuthority.verified && executionAuthority.blocker) {
     checks.push({
@@ -387,8 +388,10 @@ function preflightRecommendedAction(result: CliPreflightResult): string {
 function agentWalletCapabilitySummary(
   capabilities: AgentWalletExecutionCapabilities | undefined,
 ): CliPreflightResult["quoteProviders"][number]["capabilitySummary"] {
+  const parsedMajor = capabilities?.cliMajor
+    ?? (capabilities?.cliVersion ? Number(capabilities.cliVersion.split(".")[0]) : undefined);
   return {
-    reviewedCliMajor: capabilities?.cliMajor ?? null,
+    reviewedCliMajor: parsedMajor !== undefined && Number.isSafeInteger(parsedMajor) ? parsedMajor : null,
     quoteHandlesReady: capabilities?.quoteIdExecute === true,
     statusPollingReady: capabilities?.pollingIdWatch === true && capabilities?.quoteIdStatus === true,
     sequentialFallback: true,
@@ -410,7 +413,14 @@ function isReviewedAgentWalletRequiredCapabilities(
     return false;
   }
   const value = capabilities as Record<string, unknown>;
-  return value["cliMajor"] === 5
+  const cliCompatible = isReviewedAgentWalletCliVersion(
+    typeof value["cliVersion"] === "string" ? value["cliVersion"] : undefined,
+  ) || (
+    typeof value["cliMajor"] === "number"
+    && Number.isSafeInteger(value["cliMajor"])
+    && [5, 6, 8].includes(value["cliMajor"])
+  );
+  return cliCompatible
     && value["quoteIdExecute"] === true
     && value["pollingIdWatch"] === true
     && value["quoteIdStatus"] === true
@@ -468,7 +478,7 @@ async function readAgentWalletStatus(
         authenticated,
         walletMode,
         tradingMode,
-        mnemonicEncrypted: isTruthyCliField(initFields["mnemonicEncrypted"]),
+        mnemonicEncrypted: initFields["mnemonicEncrypted"],
         activeAddress,
         env,
       })
@@ -484,11 +494,6 @@ async function readAgentWalletStatus(
       executionBoundary: readiness.executionBoundary,
     },
   };
-}
-
-function isTruthyCliField(value: string | undefined): boolean {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === "true" || normalized === "1" || normalized === "yes";
 }
 
 function agentWalletStatusTimeoutMs(env: NodeJS.ProcessEnv): number {

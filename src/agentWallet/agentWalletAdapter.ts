@@ -5,6 +5,7 @@ import type {
 } from "../domain/types.js";
 import { SweepDustError, type SweepDustErrorCode } from "../domain/errors.js";
 import {
+  isReviewedAgentWalletCliVersion,
   parseAgentWalletCliVersion,
   REVIEWED_AGENT_WALLET_CLI_VERSION,
 } from "../config/agentWalletCliContract.js";
@@ -67,6 +68,7 @@ const redactedValueFlags = new Set([
   "--mnemonic",
   "--address",
   "--asset-ids",
+  "--to",
 ]);
 
 export class AgentWalletAdapter implements AgentWalletHost {
@@ -117,7 +119,20 @@ export class AgentWalletAdapter implements AgentWalletHost {
     currency = "usd",
     options: AgentWalletReadOnlyOptions = {},
   ): Promise<string> {
-    const args = ["wallet", "balance", "--currency", currency];
+    const normalizedCurrency = currency.trim().toLowerCase();
+    if (!/^[a-z]{2,10}$/u.test(normalizedCurrency)) {
+      throw new SweepDustError("Invalid MetaMask Agent Wallet balance currency", "INVARIANT_FAILED", {
+        field: "currency",
+      });
+    }
+    for (const chainId of chainIds) {
+      if (!Number.isSafeInteger(chainId) || chainId <= 0) {
+        throw new SweepDustError("Invalid MetaMask Agent Wallet chain id", "INVARIANT_FAILED", {
+          field: "chainIds",
+        });
+      }
+    }
+    const args = ["wallet", "balance", "--currency", normalizedCurrency];
     if (chainIds.length > 0) {
       args.push("--chain-ids", chainIds.join(","));
     }
@@ -216,6 +231,7 @@ export class AgentWalletAdapter implements AgentWalletHost {
       slippagePercent: input.slippagePercent,
       destAssetAmountRaw: parsed.destAssetAmountRaw,
       minDestAssetAmountRaw: parsed.minDestAssetAmountRaw,
+      ...(parsed.buyDecimals === undefined ? {} : { buyDecimals: parsed.buyDecimals }),
       ...(parsed.sourceUsdValue ? { sourceUsdValue: parsed.sourceUsdValue } : {}),
       estimatedFeesUsd: parsed.estimatedFeesUsd,
       ...(parsed.providerExpiresAtUnixSeconds === undefined
@@ -272,7 +288,8 @@ export class AgentWalletAdapter implements AgentWalletHost {
       });
     } catch (error) {
       if (
-        error instanceof CommandPreSpawnRejectedError
+        error instanceof CommandCancelledError
+        || error instanceof CommandPreSpawnRejectedError
         || error instanceof CommandQueueDeadlineExceededError
       ) {
         throw error;
@@ -367,7 +384,7 @@ export class AgentWalletAdapter implements AgentWalletHost {
   private async probeControlledExecutionCapability(): Promise<AgentWalletExecutionCapabilities> {
     const version = await this.runMmReadOnly(["--version"]);
     const cliVersion = parseAgentWalletCliVersion(version.stdout);
-    if (cliVersion !== REVIEWED_AGENT_WALLET_CLI_VERSION) {
+    if (!isReviewedAgentWalletCliVersion(cliVersion)) {
       throw new SweepDustError(
         "MetaMask Agent Wallet CLI version is not approved for controlled execution",
         "AGENT_WALLET_NOT_READY",
@@ -493,8 +510,10 @@ export class AgentWalletAdapter implements AgentWalletHost {
         { adapter: "cli", capability: "transfer-gas-token" },
       );
     }
+    const cliMajor = Number(cliVersion.split(".")[0]);
     return {
-      cliMajor: 5,
+      cliVersion,
+      cliMajor,
       quoteIdExecute: true,
       pollingIdWatch: true,
       quoteIdStatus: true,
@@ -505,8 +524,8 @@ export class AgentWalletAdapter implements AgentWalletHost {
       gaslessSwap,
       atomicMultiTokenBatch,
       integratorServiceFee: false,
-      approvalManagedByProvider: false,
-      allowanceCleanupSupported: false,
+      approvalManagedByProvider: cliVersion === REVIEWED_AGENT_WALLET_CLI_VERSION,
+      allowanceCleanupSupported: cliVersion === REVIEWED_AGENT_WALLET_CLI_VERSION,
     };
   }
 
@@ -688,11 +707,56 @@ function isTransientAgentWalletFetchFailure(result: CommandResult): boolean {
 }
 
 function parseRequiredPendingStatus(status: string | undefined, stdout: string): PendingStatus {
-  const normalizedStatus = status?.trim().toUpperCase();
+  const normalizedStatus = normalizePendingStatus(status);
   if (normalizedStatus && pendingStatuses.has(normalizedStatus as PendingStatus)) {
     return normalizedStatus as PendingStatus;
   }
   throw parseError("MetaMask Agent Wallet request output did not include a valid status", stdout);
+}
+
+function normalizePendingStatus(status: string | undefined): string | undefined {
+  const normalized = status?.trim().toUpperCase();
+  if (normalized === "COMPLETE") {
+    return "COMPLETED";
+  }
+  if (normalized === "SUBMITTED") {
+    return "BROADCASTED";
+  }
+  return normalized;
+}
+
+export function parseTransferOutput(stdout: string): AgentWalletPendingRequest {
+  const pollingId = uniqueToonField(stdout, "pollingId");
+  if (pollingId) {
+    assertSafeAgentWalletId(pollingId, "pollingId");
+  }
+  const rawStatus = uniqueToonField(stdout, "status");
+  const normalizedStatus = normalizePendingStatus(rawStatus);
+  if (normalizedStatus) {
+    if (!pendingStatuses.has(normalizedStatus as PendingStatus)) {
+      throw parseError("MetaMask Agent Wallet transfer output did not include a valid status", stdout);
+    }
+    const status = normalizedStatus as PendingStatus;
+    if (!pollingId && status !== "BROADCASTED" && !pollingIdOptionalStatuses.has(status)) {
+      throw parseError("MetaMask Agent Wallet transfer output did not include pollingId", stdout);
+    }
+    return {
+      ...(pollingId ? { pollingId } : {}),
+      status,
+      intent: uniqueToonField(stdout, "intent") ?? "Transfer token",
+    };
+  }
+  const txHash = uniqueToonField(stdout, "txHash")
+    ?? uniqueToonField(stdout, "transactionHash")
+    ?? uniqueToonField(stdout, "hash");
+  if (txHash && /^0x[0-9a-fA-F]{64}$/u.test(txHash)) {
+    return {
+      ...(pollingId ? { pollingId } : {}),
+      status: "CONFIRMED",
+      intent: uniqueToonField(stdout, "intent") ?? "Transfer token",
+    };
+  }
+  throw parseError("MetaMask Agent Wallet transfer output did not include status or txHash", stdout);
 }
 
 function parseExecuteQuoteOutput(stdout: string): AgentWalletPendingRequest {
@@ -881,10 +945,32 @@ export function hasCommandCapability(
       .flatMap((value) => Array.isArray(value) ? value : [])
       .filter(isPlainRecord)
       .map((flag) => flag["long"]);
-    return usage.includes(requiredUsageFlag) && requiredFlags.every((flag) => flags.includes(flag));
+    return hasUsageToken(usage, requiredUsageFlag) && requiredFlags.every((flag) => flags.includes(flag));
   } catch {
     return false;
   }
+}
+
+export function hasTextCommandCapability(
+  stdout: string,
+  commandId: string,
+  requiredUsageFlag: string,
+  requiredFlags: string[],
+): boolean {
+  const lines = stdout.split(/\r?\n/u);
+  const usageLine = lines.find((line) => /^\s*usage:/iu.test(line));
+  if (!usageLine) {
+    return false;
+  }
+  const usage = usageLine.replace(/^\s*usage:\s*/iu, "");
+  return hasUsageToken(usage, commandId)
+    && hasUsageToken(usage, requiredUsageFlag)
+    && requiredFlags.every((flag) => hasUsageToken(stdout, flag));
+}
+
+function hasUsageToken(text: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`(?:^|[\\s[\\]])${escaped}(?=$|[\\s=[\\]])`, "u").test(text);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -903,7 +989,14 @@ function code(value: SweepDustErrorCode): SweepDustErrorCode {
 
 function redactArgs(args: string[]): string[] {
   return args.map((arg, index) => {
-    const previous = index > 0 ? args[index - 1] : undefined;
+    const equalsIndex = arg.indexOf("=");
+    if (equalsIndex > 0) {
+      const flag = arg.slice(0, equalsIndex).toLowerCase();
+      if (redactedValueFlags.has(flag)) {
+        return `${arg.slice(0, equalsIndex)}=[REDACTED]`;
+      }
+    }
+    const previous = index > 0 ? args[index - 1]?.toLowerCase() : undefined;
     const positionalWalletAddress = index === 2 && args[0] === "wallet" && args[1] === "select";
     const positionalPollingId = index === 3
       && args[0] === "wallet"
@@ -939,7 +1032,7 @@ function sanitizeAgentWalletDiagnosticLine(value: string): string {
   }
   return value
     .replace(
-      /((?:["']?)(?:quoteId|pollingId|quote-id|polling-id)(?:["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi,
+      /((?:["']?)(?:quoteId|pollingId|quote-id|polling-id|quote_id|polling_id)(?:["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi,
       '$1"[REDACTED]"',
     )
     .replace(
@@ -950,6 +1043,8 @@ function sanitizeAgentWalletDiagnosticLine(value: string): string {
     .replace(/\b(pollingId\s*[:=]\s*)[^\s"']+/gi, "$1[REDACTED]")
     .replace(/\b(quote-id\s*[:=]\s*)[^\s"']+/gi, "$1[REDACTED]")
     .replace(/\b(polling-id\s*[:=]\s*)[^\s"']+/gi, "$1[REDACTED]")
+    .replace(/\b(quote_id\s*[:=]\s*)[^\s"']+/gi, "$1[REDACTED]")
+    .replace(/\b(polling_id\s*[:=]\s*)[^\s"']+/gi, "$1[REDACTED]")
     .replace(/\b(authorization\s*[:=]\s*bearer\s+)[^\s"']+/gi, "$1[REDACTED]")
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]")
     .replace(/\b(api[_-]?key\s*[:=]\s*)[^\s"']+/gi, "$1[REDACTED]")

@@ -58,6 +58,8 @@ import { createPersistentJobStore } from "../src/storage/persistentStores.js";
 import { createVerifiedSqliteBackup } from "../src/storage/sqliteStores.js";
 import { minimumFreeStorageBytesForExecution } from "../src/storage/storageCapacity.js";
 import { SUPPORTED_CHAINS } from "../src/config/chains.js";
+import { REVIEWED_AGENT_WALLET_CLI_VERSION } from "../src/config/agentWalletCliContract.js";
+import { maxPreviewNaturalIntentLength } from "../src/intent/naturalPreviewIntent.js";
 import { SUPPORTED_CHAIN_IDS } from "../src/config/supportedChains.js";
 
 const sqliteExecutionDir = mkdtempSync(join(tmpdir(), "sweep-http-sqlite-"));
@@ -1330,7 +1332,7 @@ describe("handleHttpRequest", () => {
     ]);
     expect(contract.schemas.previewSweepRequest.optionalProperties.intent).toMatchObject({
       type: "string",
-      maxLength: 280,
+      maxLength: maxPreviewNaturalIntentLength,
     });
     expect(contract.schemas.submitJobRequest.properties.previewIntentToken.maxLength).toBe(4096);
     expect(contract.schemas.executeSweepRequest.properties.previewIntentToken.maxLength).toBe(4096);
@@ -2559,7 +2561,7 @@ describe("handleHttpRequest", () => {
     expect(response.body).toContain("<li>Choose intent</li>");
     expect(response.body).toContain("<li>Preview</li>");
     expect(response.body).toContain("<li>Sweep</li>");
-    expect(response.body).toContain('input name="intent" maxlength="280"');
+    expect(response.body).toContain(`input name="intent" maxlength="${maxPreviewNaturalIntentLength}"`);
     expect(response.body).toContain("Swap dust to native tokens, or collect into a chosen chain");
     expect(response.body).toContain("native tokens");
     expect(response.body).toContain("collect into a chosen chain");
@@ -7024,7 +7026,7 @@ describe("handleHttpRequest", () => {
         name: "sweep-dust",
         executionBoundary: "metamask-agent-wallet",
         executionMode: "quote-only",
-        reviewedCliVersion: "5.2.0",
+        reviewedCliVersion: REVIEWED_AGENT_WALLET_CLI_VERSION,
         flow: ["inventory_scan", "preview", "bounded_consent", "chain_by_chain_execution"],
       },
       summary: {

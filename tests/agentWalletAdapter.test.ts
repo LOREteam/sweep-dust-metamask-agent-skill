@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { AgentWalletAdapter } from "../src/agentWallet/agentWalletAdapter.js";
+import {
+  AgentWalletAdapter,
+  hasCommandCapability,
+  hasTextCommandCapability,
+  parseTransferOutput,
+} from "../src/agentWallet/agentWalletAdapter.js";
 import { createConfiguredAgentWalletAdapter } from "../src/agentWallet/agentWalletFactory.js";
 import {
   CommandCancelledError,
@@ -710,7 +715,7 @@ describe("AgentWalletAdapter", () => {
 
   it("accepts the exact reviewed bare CLI semantic version after the command contracts verify", async () => {
     const capabilities = controlledExecutionCapabilityResults();
-    capabilities[0] = { stdout: "5.2.0\n", stderr: "", exitCode: 0 };
+    capabilities[0] = { stdout: "8.0.0\n", stderr: "", exitCode: 0 };
     const runner = new FakeCommandRunner([
       ...capabilities,
       { stdout: "status: COMPLETED\n", stderr: "", exitCode: 0 },
@@ -725,9 +730,9 @@ describe("AgentWalletAdapter", () => {
   it("ignores CLI update warnings while enforcing the reviewed version stdout", async () => {
     const capabilities = controlledExecutionCapabilityResults();
     capabilities[0] = {
-      stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+      stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
       stderr: [
-        "Warning: @metamask/agent-wallet update available from 5.2.0 to 5.2.1.",
+        "Warning: @metamask/agent-wallet update available from 8.0.0 to 8.0.1.",
         "Run npm install -g @metamask/agent-wallet to update.",
       ].join("\n"),
       exitCode: 0,
@@ -747,7 +752,7 @@ describe("AgentWalletAdapter", () => {
   it("returns a typed reviewed-CLI capability snapshot without claiming batch or service-fee support", async () => {
     const runner = new FakeCommandRunner([
       {
-        stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+        stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
         stderr: "",
         exitCode: 0,
       },
@@ -769,7 +774,8 @@ describe("AgentWalletAdapter", () => {
     const adapter = new AgentWalletAdapter(runner, { allowControlledExecution: true });
 
     await expect(adapter.executionCapabilities()).resolves.toEqual({
-      cliMajor: 5,
+      cliVersion: "8.0.0",
+      cliMajor: 8,
       quoteIdExecute: true,
       pollingIdWatch: true,
       quoteIdStatus: true,
@@ -780,8 +786,8 @@ describe("AgentWalletAdapter", () => {
       gaslessSwap: false,
       atomicMultiTokenBatch: false,
       integratorServiceFee: false,
-      approvalManagedByProvider: false,
-      allowanceCleanupSupported: false,
+      approvalManagedByProvider: true,
+      allowanceCleanupSupported: true,
     });
     expect(runner.calls).toEqual([
       ["mm", "--version"],
@@ -796,7 +802,7 @@ describe("AgentWalletAdapter", () => {
   it("detects gasless and atomic batch quote capabilities from v6 help flags without service-fee support", async () => {
     const runner = new FakeCommandRunner([
       {
-        stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+        stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
         stderr: "",
         exitCode: 0,
       },
@@ -831,7 +837,7 @@ describe("AgentWalletAdapter", () => {
   it("detects smarter swap routing quote capability from v6 help flags", async () => {
     const runner = new FakeCommandRunner([
       {
-        stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+        stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
         stderr: "",
         exitCode: 0,
       },
@@ -875,7 +881,7 @@ describe("AgentWalletAdapter", () => {
     };
     const runner = new FakeCommandRunner([
       {
-        stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+        stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
         stderr: "",
         exitCode: 0,
       },
@@ -998,17 +1004,17 @@ describe("AgentWalletAdapter", () => {
       quoteStrategy: ["cost", "speed"],
     })).rejects.toMatchObject({
       code: "AGENT_WALLET_NOT_READY",
-      details: { capability: "controlled-execute", expectedVersion: "5.2.0" },
+      details: { capability: "controlled-execute", expectedVersion: "8.0.0" },
     });
     expect(runner.calls).toEqual([["mm", "--version"]]);
     expect(runner.calls.some((call) => call.includes("quote") && !call.includes("--help"))).toBe(false);
   });
 
   it.each([
-    "@metamask/agent-wallet/6.0.0 win32-x64 node-v24.5.0\n",
+    "@metamask/agent-wallet/7.0.0 win32-x64 node-v24.5.0\n",
     "@metamask/agent-wallet/5.4.0 win32-x64 node-v24.5.0\n",
-    "@metamask/agent-wallet/5.2.1 win32-x64 node-v24.5.0\n",
-    "@metamask/agent-wallet/5.2.0-beta.1 win32-x64 node-v24.5.0\n",
+    "@metamask/agent-wallet/8.0.1 win32-x64 node-v24.5.0\n",
+    "@metamask/agent-wallet/8.0.0-beta.1 win32-x64 node-v24.5.0\n",
     "5.1.0\n",
   ])("rejects unreviewed CLI version %s before capability probes", async (versionOutput) => {
     const runner = new FakeCommandRunner([
@@ -1018,7 +1024,7 @@ describe("AgentWalletAdapter", () => {
 
     await expect(adapter.assertExecutionCapability()).rejects.toMatchObject({
       code: "AGENT_WALLET_NOT_READY",
-      details: { capability: "controlled-execute", expectedVersion: "5.2.0" },
+      details: { capability: "controlled-execute", expectedVersion: "8.0.0" },
     });
     expect(runner.calls).toEqual([["mm", "--version"]]);
   });
@@ -1026,7 +1032,7 @@ describe("AgentWalletAdapter", () => {
   it("fails closed when reviewed v6 quote strategy capability is missing", async () => {
     const runner = new FakeCommandRunner([
       {
-        stdout: "@metamask/agent-wallet/5.2.0\n",
+        stdout: "@metamask/agent-wallet/8.0.0\n",
         stderr: "",
         exitCode: 0,
       },
@@ -1053,7 +1059,7 @@ describe("AgentWalletAdapter", () => {
 
   it("fails closed when the reviewed v6 quote chain-id contract drifts", async () => {
     const runner = new FakeCommandRunner([
-      { stdout: "@metamask/agent-wallet/5.2.0\n", stderr: "", exitCode: 0 },
+      { stdout: "@metamask/agent-wallet/8.0.0\n", stderr: "", exitCode: 0 },
       ...controlledExecutionCoreCapabilityResults().slice(1),
       {
         stdout: commandCapabilityHelp(
@@ -1076,7 +1082,7 @@ describe("AgentWalletAdapter", () => {
   it("fails closed when all-quotes capability is missing from reviewed v6 quote help", async () => {
     const runner = new FakeCommandRunner([
       {
-        stdout: "@metamask/agent-wallet/5.2.0\n",
+        stdout: "@metamask/agent-wallet/8.0.0\n",
         stderr: "",
         exitCode: 0,
       },
@@ -1099,7 +1105,7 @@ describe("AgentWalletAdapter", () => {
   it("fails closed when the reviewed v6 token-transfer capability is missing", async () => {
     const runner = new FakeCommandRunner([
       {
-        stdout: "@metamask/agent-wallet/5.2.0\n",
+        stdout: "@metamask/agent-wallet/8.0.0\n",
         stderr: "",
         exitCode: 0,
       },
@@ -1388,7 +1394,7 @@ data:
 
   it("fails closed before execute when the CLI command contract drifts", async () => {
     const runner = new FakeCommandRunner([
-      { stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n", stderr: "", exitCode: 0 },
+      { stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n", stderr: "", exitCode: 0 },
       { stdout: JSON.stringify({ ok: true, data: { command: { id: "swap execute", usage: "mm swap execute", flags: [] } } }), stderr: "", exitCode: 0 },
     ]);
     const adapter = new AgentWalletAdapter(runner, { allowControlledExecution: true });
@@ -2083,7 +2089,7 @@ function controlledExecutionCapabilityResults(): CommandResult[] {
 function controlledExecutionCoreCapabilityResults(): CommandResult[] {
   return [
     {
-      stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+      stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
       stderr: "",
       exitCode: 0,
     },
@@ -2185,3 +2191,124 @@ function validExecuteBinding(): AgentWalletExecuteBinding {
     quoteStrategy: [],
   };
 }
+
+describe("AgentWalletAdapter hardened parsing, redaction, and validation", () => {
+  it("rethrows CommandCancelledError directly from executeQuote", async () => {
+    const runner = new FakeCommandRunner([
+      ...controlledExecutionCapabilityResults(),
+    ]);
+    const originalRun = runner.run.bind(runner);
+    runner.run = async (command, args, options) => {
+      if (args[0] === "swap" && args[1] === "execute" && args[2] === "--quote-id") {
+        throw new CommandCancelledError(true);
+      }
+      return originalRun(command, args, options);
+    };
+    const adapter = new AgentWalletAdapter(runner, { allowControlledExecution: true });
+
+    await expect(adapter.executeQuote("quote-1", validExecuteBinding())).rejects.toBeInstanceOf(
+      CommandCancelledError,
+    );
+  });
+
+  it("normalizes COMPLETE, SUBMITTED, and txHash transfer outputs in parseTransferOutput", () => {
+    expect(parseTransferOutput("status: COMPLETE\n")).toEqual({
+      status: "COMPLETED",
+      intent: "Transfer token",
+    });
+    expect(parseTransferOutput("status: SUBMITTED\n")).toEqual({
+      status: "BROADCASTED",
+      intent: "Transfer token",
+    });
+    expect(
+      parseTransferOutput(`txHash: 0x${"a".repeat(64)}\n`),
+    ).toEqual({
+      status: "CONFIRMED",
+      intent: "Transfer token",
+    });
+    expect(
+      parseTransferOutput(`hash: 0x${"b".repeat(64)}\n`),
+    ).toEqual({
+      status: "CONFIRMED",
+      intent: "Transfer token",
+    });
+  });
+
+  it("rejects spoofed ERC-20 address on slip44 native asset when assetId is omitted in quote response", async () => {
+    const quoteInput: QuoteSwapInput = {
+      fromSymbol: "USDC",
+      toSymbol: "ETH",
+      fromAssetId: "eip155:59144/erc20:0x1111111111111111111111111111111111111111",
+      toAssetId: "eip155:8453/slip44:60",
+      amount: "2.5",
+      fromChainId: 59144,
+      toChainId: 8453,
+      slippagePercent: "0.5",
+    };
+    const spoofed = JSON.parse(allQuotesCommandResult(quoteInput, [], "quote-spoof").stdout);
+    delete spoofed.data.quote.destAsset.assetId;
+    delete spoofed.data.allQuotes[0].destAsset.assetId;
+    spoofed.data.quote.destAsset.address = "0x9999999999999999999999999999999999999999";
+    spoofed.data.allQuotes[0].destAsset.address = "0x9999999999999999999999999999999999999999";
+
+    const runner = new FakeCommandRunner([
+      ...controlledExecutionCapabilityResults(),
+      { stdout: JSON.stringify(spoofed), stderr: "", exitCode: 0 },
+    ]);
+    const adapter = new AgentWalletAdapter(runner, { allowControlledExecution: true });
+
+    await expect(adapter.quoteSwap(quoteInput)).rejects.toMatchObject({
+      code: "AGENT_WALLET_PARSE_FAILED",
+    });
+  });
+
+  it("validates currency and positive-integer chainIds in walletBalance", async () => {
+    const adapter = new AgentWalletAdapter(new FakeCommandRunner([]));
+
+    await expect(adapter.walletBalance([0], "usd")).rejects.toMatchObject({
+      code: "INVARIANT_FAILED",
+      details: { field: "chainIds" },
+    });
+    await expect(adapter.walletBalance([8453], "usd;rm")).rejects.toMatchObject({
+      code: "INVARIANT_FAILED",
+      details: { field: "currency" },
+    });
+  });
+
+  it("uses token-boundary matching for capability usage flags and text help headers", () => {
+    const partialJson = commandCapabilityHelp(
+      "swap quote",
+      "mm swap quote --from-chain-id <id>",
+      ["--from-chain"],
+    );
+    expect(hasCommandCapability(partialJson, "swap quote", "--from-chain", ["--from-chain"])).toBe(false);
+
+    const textHelp = [
+      "Description: inspect usage details for swapping.",
+      "Usage: mm swap quote --from-chain-id <id> --all-quotes --toon",
+    ].join("\n");
+    expect(hasTextCommandCapability(textHelp, "quote", "--from-chain", ["--all-quotes"])).toBe(false);
+    expect(hasTextCommandCapability(textHelp, "quote", "--from-chain-id", ["--all-quotes", "--toon"])).toBe(true);
+  });
+
+  it("redacts --flag=value, --to, and snake_case quote_id/polling_id diagnostics", async () => {
+    const runner = new FakeCommandRunner([
+      {
+        stdout: "",
+        stderr: "quote_id: q_secret_1\npolling_id=p_secret_2\n",
+        exitCode: 1,
+      },
+    ]);
+    const adapter = new AgentWalletAdapter(runner);
+
+    let thrown: unknown;
+    try {
+      await adapter.walletBalance([8453], "usd");
+    } catch (error) {
+      thrown = error;
+    }
+    const serialized = JSON.stringify(thrown);
+    expect(serialized).not.toContain("q_secret_1");
+    expect(serialized).not.toContain("p_secret_2");
+  });
+});

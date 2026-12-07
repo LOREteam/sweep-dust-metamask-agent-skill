@@ -65,6 +65,7 @@ export function runPublishCheckCli(input: PublishCheckCliInput = {}): string {
     bundleDir: args.bundleDir,
     publicKeyPem,
     ...(args.signaturePath ? { signaturePath: args.signaturePath } : {}),
+    ...(args.reviewedRootDir ? { reviewedRootDir: args.reviewedRootDir } : {}),
   });
 
   if (revokedReleasePublisherFingerprintsSha256.includes(verified.publicKeyFingerprint)) {
@@ -83,7 +84,9 @@ export function runPublishCheckCli(input: PublishCheckCliInput = {}): string {
     claim.executionMode !== releaseArtifactExecutionMode ||
     claim.requiresExternalAgentWalletAuthority !== releaseArtifactRequiresExternalAgentWalletAuthority
   ) {
-    throw publishFailure("Published release bundle must remain quote-only and require external Agent Wallet authority");
+    throw publishFailure(
+      `Published release bundle must declare ${releaseArtifactExecutionMode} and require external Agent Wallet authority`,
+    );
   }
   assertPublicationEvidenceArgs(args);
 
@@ -159,6 +162,7 @@ function parseArgs(argv: string[]): {
   bundleDir: string;
   signaturePath?: string;
   publicKeyPath: string;
+  reviewedRootDir?: string;
   independentReviewPath?: string;
   independentReviewPublicKeyPath?: string;
   crossPlatformEvidencePath?: string;
@@ -168,6 +172,7 @@ function parseArgs(argv: string[]): {
     "--bundle",
     "--signature",
     "--public-key",
+    "--root",
     "--independent-review",
     "--independent-review-public-key",
     "--cross-platform-evidence",
@@ -204,9 +209,11 @@ function parseArgs(argv: string[]): {
     throw publishFailure("publish:check requires complete independent review and cross-platform evidence arguments");
   }
   const signaturePath = values.get("--signature");
+  const reviewedRootDir = values.get("--root");
   return {
     bundleDir,
     publicKeyPath,
+    ...(reviewedRootDir ? { reviewedRootDir } : {}),
     ...(independentReviewPath ? { independentReviewPath } : {}),
     ...(independentReviewPublicKeyPath ? { independentReviewPublicKeyPath } : {}),
     ...(crossPlatformEvidencePath ? { crossPlatformEvidencePath } : {}),

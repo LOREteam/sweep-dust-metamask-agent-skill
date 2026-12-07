@@ -24,10 +24,13 @@ import {
   MINIMUM_NODE_RANGE,
 } from "../config/runtimeRequirements.js";
 import {
+  isReviewedAgentWalletCliVersion,
   parseAgentWalletCliVersion,
-  REVIEWED_AGENT_WALLET_CLI_VERSION,
 } from "../config/agentWalletCliContract.js";
-import { existingWalletLocalExecuteConsent } from "../agentWallet/readiness.js";
+import {
+  agentWalletExecutionReadiness,
+  existingWalletLocalExecuteConsent,
+} from "../agentWallet/readiness.js";
 import { agentWalletRuntimeEnv } from "../agentWallet/byokRuntimeEnv.js";
 import {
   agentWalletExecutionAuthority,
@@ -407,7 +410,7 @@ export async function runDoctorReport(options: {
   const env = options.env ?? process.env;
   const report = buildDoctorReport(env);
   if (options.offline) {
-    const authority = agentWalletExecutionAuthority();
+    const authority = agentWalletExecutionAuthority(env);
     const authorityCheck: DoctorCheck = authority.verified
       ? {
         id: "agent-wallet-execution-authority",
@@ -442,12 +445,32 @@ export async function runDoctorReport(options: {
       },
     };
   }
+  let runnerEnv: NodeJS.ProcessEnv;
+  try {
+    runnerEnv = agentWalletRuntimeEnv(env);
+  } catch {
+    const checks = insertAfterCheck(report.checks, "mm-home", {
+      id: "agent-wallet-cli-health",
+      status: "block",
+      message: "Dedicated BYOK Agent Wallet profile is not isolated",
+      details: { profileKind: "byok" },
+    });
+    return {
+      ok: checks.every((check) => check.status !== "block"),
+      checks,
+      live: {
+        ...report.live,
+        ready: false,
+        status: "block",
+      },
+    };
+  }
   const health = await agentWalletCliHealthCheck(
     env,
     options.commandRunner ?? new SpawnCommandRunner({
       timeoutMs: 15_000,
       maxOutputBytes: 64 * 1024,
-      env,
+      env: runnerEnv,
     }),
   );
   const checks = insertAfterCheck(report.checks, "mm-home", health);
@@ -501,7 +524,7 @@ async function agentWalletCliHealthCheck(
   if (!cliVersion) {
     return agentWalletCliHealthFailure("invalid_output");
   }
-  if (cliVersion !== REVIEWED_AGENT_WALLET_CLI_VERSION) {
+  if (!isReviewedAgentWalletCliVersion(cliVersion)) {
     return {
       id: "agent-wallet-cli-health",
       status: "block",
@@ -565,15 +588,54 @@ async function agentWalletCliHealthCheck(
   }
 
   let initialized: boolean;
+  let walletMode = "unknown";
+  let tradingMode = "unknown";
+  let mnemonicEncrypted: string | undefined;
   try {
-    const fields = parseUniqueToonReadinessFields(initResult.stdout, ["walletMode", "tradingMode"]);
-    initialized = isConfiguredAgentWalletMode(fields["walletMode"])
-      && (fields["walletMode"]?.toLowerCase() !== "server-wallet" || isConfiguredAgentWalletMode(fields["tradingMode"]));
+    const fields = parseUniqueToonReadinessFields(initResult.stdout, [
+      "walletMode",
+      "tradingMode",
+      "mnemonicEncrypted",
+    ]);
+    walletMode = fields["walletMode"] ?? "unknown";
+    tradingMode = fields["tradingMode"] ?? "unknown";
+    mnemonicEncrypted = fields["mnemonicEncrypted"];
+    initialized = isConfiguredAgentWalletMode(walletMode)
+      && (walletMode.toLowerCase() !== "server-wallet" || isConfiguredAgentWalletMode(tradingMode));
   } catch {
     return agentWalletCliHealthFailure("invalid_output");
   }
   if (!initialized) {
     return agentWalletInitializationWarning();
+  }
+  const modeReadiness = agentWalletExecutionReadiness(
+    true,
+    walletMode,
+    tradingMode,
+    env,
+    mnemonicEncrypted,
+  );
+  const modeBlockers = modeReadiness.blockers.filter((blocker) =>
+    blocker !== "Encrypted BYOK runtime unlock is required for execution"
+    && blocker !== "Existing-wallet local execution requires an explicit local BYOK risk acknowledgment",
+  );
+  if (modeBlockers.length > 0) {
+    return {
+      id: "agent-wallet-cli-health",
+      status: "block",
+      message: "MetaMask Agent Wallet CLI mode is incompatible with the configured execution boundary",
+      details: {
+        category: "execution_mode_incompatible",
+        authenticated: true,
+        initialized: true,
+        compatible: false,
+        cliVersionCompatible: true,
+        executionBoundary: modeReadiness.executionBoundary,
+        recoveryAction: modeReadiness.executionBoundary === "existing-wallet-local-bounded"
+          ? "initialize_agent_wallet_byok_mode"
+          : "initialize_agent_wallet_guard_mode",
+      },
+    };
   }
 
   let walletResult: Awaited<ReturnType<CommandRunner["run"]>>;
@@ -614,7 +676,7 @@ async function agentWalletCliHealthCheck(
     return agentWalletCliHealthFailure("execution_capability_incompatible");
   }
 
-  const authority = agentWalletExecutionAuthority();
+  const authority = agentWalletExecutionAuthority(env);
   if (!authority.verified) {
     return {
       id: "agent-wallet-cli-health",
@@ -717,6 +779,7 @@ type AgentWalletCliHealthFailureCategory =
   | "backend_unreachable"
   | "cli_version_incompatible"
   | "execution_capability_incompatible"
+  | "execution_mode_incompatible"
   | "execution_authority_unverified"
   | "unavailable"
   | "command_failed"
@@ -1211,7 +1274,7 @@ function liveExecuteReadinessCheck(env: NodeJS.ProcessEnv): DoctorCheck {
   const storageBlockers = liveExecuteStorageBlockers(env);
   const storageSetup = liveExecuteStorageSetup();
   if (missing.length === 0 && invalid.length === 0 && storageBlockers.length === 0) {
-    const authority = agentWalletExecutionAuthority();
+    const authority = agentWalletExecutionAuthority(env);
     if (!authority.verified) {
       return {
         id: "live-execute-readiness",

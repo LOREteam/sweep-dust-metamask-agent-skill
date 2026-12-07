@@ -199,13 +199,16 @@ export function previewSettingsHash(settings: SweepPipelineSettings): string {
     sourceChainIds: [...settings.sourceChainIds].sort((a, b) => a - b),
     nativeGasFundingChainIds: Array.from(new Set(settings.nativeGasFundingChainIds ?? [])).sort((a, b) => a - b),
     destinationChainId: sweepMode === "single-destination" ? settings.destinationChainId : null,
-    destinationToken: sweepMode === "single-destination" ? "native" : null,
+    destinationToken: sweepMode === "single-destination"
+      ? normalizeDestinationTokenForHash(settings.destinationToken)
+      : null,
     destinationSymbol: sweepMode === "single-destination" ? settings.destinationSymbol : null,
     minDustUsdPerToken: settings.minDustUsdPerToken,
     maxDustUsdPerToken: settings.maxDustUsdPerToken,
     minNetProfitUsd: settings.minNetProfitUsd,
     maxTotalSweepUsd: settings.maxTotalSweepUsd,
     maxGasAndFeesUsd: settings.maxGasAndFeesUsd,
+    maxTotalFeesUsd: settings.maxTotalFeesUsd ?? null,
     allowUneconomicSwaps: settings.allowUneconomicSwaps === true,
     nativeGasReserveUsd: settings.nativeGasReserveUsd ?? "0.50",
     nativeMinBridgeUsd: settings.nativeMinBridgeUsd ?? "0",
@@ -335,6 +338,20 @@ function publicPreviewStepForHash(step: SweepPreview["steps"][number]): unknown 
   delete reviewed.quoteId;
   delete reviewed.raw;
   return reviewed;
+}
+
+function normalizeDestinationTokenForHash(destinationToken: string | undefined): string {
+  if (destinationToken === undefined) {
+    return "native";
+  }
+  const trimmed = destinationToken.trim();
+  if (trimmed === "" || trimmed.toLowerCase() === "native") {
+    return "native";
+  }
+  if (/^0x[0-9a-fA-F]{40}$/u.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  return trimmed.toUpperCase();
 }
 
 function isSafeHash(value: string): boolean {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { apiContract } from "../src/server/apiContract.js";
+import { REVIEWED_AGENT_WALLET_CLI_VERSION } from "../src/config/agentWalletCliContract.js";
 import {
   agentWalletExecutionAuthorityGate,
   agentWalletCliDocumentationContractGate,
@@ -151,7 +152,7 @@ describe("buildReleaseReadinessReport", () => {
     expect(structural.gates).toContainEqual({
       id: "agent-wallet-execution-authority",
       status: "requires-evidence",
-      message: "Structural quote-only verification excludes Agent Wallet execution authority; production release:check still requires an independently signed complete Agent Wallet bundle manifest.",
+      message: "Structural verification excludes Agent Wallet execution authority; production release:check still requires an independently signed complete Agent Wallet bundle manifest.",
     });
     const structuralExecutionEvidence = structural.gates.filter((gate) =>
       gate.id === "agent-wallet-execution-authority" || gate.id === "real-live-swaps"
@@ -707,7 +708,7 @@ function createReleaseRoot(
   writeFileSync(join(rootDir, "docs", "security-threat-model.md"), "# Threat model\n", "utf8");
   writeFileSync(
     join(rootDir, "docs", "security-review-checklist.md"),
-    "## Current Red Lines\n@metamask/agent-wallet `6.0.0`\n- Do not execute real swaps in automated tests.\n",
+    `## Current Red Lines\n@metamask/agent-wallet \`${REVIEWED_AGENT_WALLET_CLI_VERSION}\`\n- Do not execute real swaps in automated tests.\n`,
     "utf8",
   );
   writeFileSync(join(rootDir, "docs", "security-review-report.md"), "# Security review\n", "utf8");
@@ -726,12 +727,12 @@ function createReleaseRoot(
   writeFileSync(join(rootDir, "docs", "external-security-review.md"), "# External security review\n", "utf8");
   writeFileSync(
     join(rootDir, "docs", "windows-install-runbook.md"),
-    "# Windows\n@metamask/agent-wallet `6.0.0` requires Node.js `>=22.18`.\n",
+    `# Windows\n@metamask/agent-wallet \`${REVIEWED_AGENT_WALLET_CLI_VERSION}\` requires Node.js \`>=22.18\`.\n`,
     "utf8",
   );
   writeFileSync(
     join(rootDir, "docs", "goal-v3-agent-wallet-v6.md"),
-    "# Active\n@metamask/agent-wallet` `6.0.0` on Node\n`>=22.18`\n",
+    `# Active\n@metamask/agent-wallet\` \`${REVIEWED_AGENT_WALLET_CLI_VERSION}\` on Node\n\`>=22.18\`\n`,
     "utf8",
   );
   writeFileSync(join(rootDir, "docs", "api-contract.md"), "# API contract\n", "utf8");
@@ -744,7 +745,7 @@ function createReleaseRoot(
   writeFileSync(join(rootDir, "docs", "skill-package-lifecycle.md"), "# Skill package lifecycle\n", "utf8");
   writeFileSync(
     join(rootDir, "docs", "service-fee-design.md"),
-    "# Service fee design\n@metamask/agent-wallet `6.0.0`\n",
+    `# Service fee design\n@metamask/agent-wallet \`${REVIEWED_AGENT_WALLET_CLI_VERSION}\`\n`,
     "utf8",
   );
   mkdirSync(join(rootDir, "docs", "decisions"), { recursive: true });

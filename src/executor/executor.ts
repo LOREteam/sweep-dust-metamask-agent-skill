@@ -140,7 +140,6 @@ export class SweepExecutor {
     let executionGroupCompletedCount = 0;
     let executionGroupFailedCount = 0;
     let submissionStateUncertain = false;
-    let hasStepLocalPreSubmitFailure = false;
 
     const currentResult = (
       status: SweepExecutionResult["status"],
@@ -240,7 +239,7 @@ export class SweepExecutor {
           const quoteExpired = new SweepDustError("Executable quote expired before submission", "POLICY_EXPIRED");
           const safeError = safeExecutionFailureCode(quoteExpired);
           errors.push(safeError);
-          assetOutcomes.push(failedStepOutcome(step, safeError));
+          markOutcome(outcome, "failed", safeError);
           this.logExecutionFailed(sweepId, safeError);
           executionGroupFailed = true;
           break;
@@ -259,7 +258,7 @@ export class SweepExecutor {
           const quoteExpired = new SweepDustError("Executable quote expired before submission", "POLICY_EXPIRED");
           const safeError = safeExecutionFailureCode(quoteExpired);
           errors.push(safeError);
-          assetOutcomes.push(failedStepOutcome(step, safeError));
+          markOutcome(outcome, "failed", safeError);
           this.logExecutionFailed(sweepId, safeError);
           executionGroupFailed = true;
           break;
@@ -277,7 +276,6 @@ export class SweepExecutor {
           this.logExecutionFailed(sweepId, safeError, quoteId);
           markOutcome(outcome, "failed", safeError);
           if (isStepLocalPreSubmitFailure(error)) {
-            hasStepLocalPreSubmitFailure = true;
             executionGroupFailed = true;
             break;
           }
@@ -622,7 +620,7 @@ export class SweepExecutor {
         });
       }
       return currentResult(
-        executionGroupCompletedCount > 0 || (hasStepLocalPreSubmitFailure && completedQuoteIds.length > 0)
+        executionGroupCompletedCount > 0 || completedQuoteIds.length > 0
           ? "partially_completed"
           : "failed",
       );

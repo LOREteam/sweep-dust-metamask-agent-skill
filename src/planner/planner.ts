@@ -109,6 +109,7 @@ export function createSweepPlan(
   const steps: SweepPlan["steps"] = [];
   const skipped: SkipReason[] = [];
   let expectedNetProfitUsd = "0";
+  let totalFeesUsd = "0";
 
   for (const candidate of deterministicPlanningCandidates(policy, candidates)) {
     const { balance, risk, quote } = candidate;
@@ -119,6 +120,21 @@ export function createSweepPlan(
         "policy",
         "Token source chain is outside the selected source chains",
         "policy_source_chain",
+      ));
+      continue;
+    }
+
+    if (
+      policy.sweepMode !== "per-chain-native" &&
+      policy.destinationAsset !== "native" &&
+      balance.chainId === policy.destinationChainId &&
+      balance.token.toLowerCase() === policy.destinationAsset.toLowerCase()
+    ) {
+      skipped.push(skipReason(
+        balance,
+        "unsupported",
+        "Balance is already the selected destination token",
+        "unsupported",
       ));
       continue;
     }
@@ -199,6 +215,22 @@ export function createSweepPlan(
       continue;
     }
 
+    if (
+      policy.maxTotalFeesUsd !== undefined &&
+      compareDecimalStrings(addDecimalStrings(totalFeesUsd, quote.estimatedFeesUsd), policy.maxTotalFeesUsd) > 0
+    ) {
+      skipped.push(
+        skipReason(
+          balance,
+          "policy",
+          `Route fee ${quote.estimatedFeesUsd} USD would exceed batch fee cap ${policy.maxTotalFeesUsd}`,
+          "policy_fee_cap",
+        ),
+      );
+      continue;
+    }
+
+    totalFeesUsd = addDecimalStrings(totalFeesUsd, quote.estimatedFeesUsd);
     expectedNetProfitUsd = addDecimalStrings(expectedNetProfitUsd, candidateNet);
 
     if (policy.sweepMode === "per-chain-native" || balance.chainId === policy.destinationChainId) {

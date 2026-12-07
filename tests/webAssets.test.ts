@@ -3,7 +3,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { frontendJs } from "../src/server/webAssets.js";
+import { frontendHtml, frontendJs } from "../src/server/webAssets.js";
+import { maxPreviewNaturalIntentLength } from "../src/intent/naturalPreviewIntent.js";
 
 const rootDir = process.cwd();
 
@@ -493,5 +494,10 @@ describe("web assets ordinary UX", () => {
     expect(formatter(false, "encrypted", "not encrypted")).toBe("not encrypted");
     expect(formatter(undefined, "encrypted", "not encrypted")).toBe("unknown");
     expect(formatter(null, "configured", "missing")).toBe("unknown");
+  });
+
+  it("syncs the Web UI intent maxlength attribute with maxPreviewNaturalIntentLength", () => {
+    expect(maxPreviewNaturalIntentLength).toBe(500);
+    expect(frontendHtml).toContain(`input name="intent" maxlength="${maxPreviewNaturalIntentLength}"`);
   });
 });

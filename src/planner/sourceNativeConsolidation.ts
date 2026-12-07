@@ -32,7 +32,7 @@ export async function selectSourceNativeConsolidationRoutes(input: {
   nowMilliseconds?: () => number;
   abortSignal?: AbortSignal;
 }): Promise<SweepPlan> {
-  if (input.plan.policy.sweepMode === "per-chain-native") {
+  if (input.plan.policy.sweepMode === "per-chain-native" || input.plan.policy.destinationAsset !== "native") {
     return input.plan;
   }
   const groups = crossChainTokenStepsBySource(input.plan);
@@ -117,6 +117,19 @@ export async function selectSourceNativeConsolidationRoutes(input: {
         continue;
       }
       const consolidatedFeesUsd = addDecimalStrings(localFeesUsd, bridgeQuote.estimatedFeesUsd);
+      if (
+        input.plan.policy.maxTotalFeesUsd !== undefined &&
+        compareDecimalStrings(consolidatedFeesUsd, directFeesUsd) > 0 &&
+        compareDecimalStrings(
+          addDecimalStrings(
+            subtractDecimalStrings(planTotalFeesUsd(input.plan.steps), directFeesUsd),
+            consolidatedFeesUsd,
+          ),
+          input.plan.policy.maxTotalFeesUsd,
+        ) > 0
+      ) {
+        continue;
+      }
       const feeComparison = compareDecimalStrings(consolidatedFeesUsd, directFeesUsd);
       const hasStrictImprovement =
         feeComparison < 0 ||
@@ -329,6 +342,7 @@ async function addSourceNativeFallbackRoutes(input: {
   const addedSteps: SweepStep[] = [];
   const replacedKeys = new Set<string>();
   let expectedNetProfitUsd = input.expectedNetProfitUsd;
+  let totalFeesUsd = planTotalFeesUsd(input.plan.steps);
   const diagnostics: SourceNativeFallbackDiagnostics = {
     attemptedGroupCount: 0,
     acceptedGroupCount: 0,
@@ -417,7 +431,15 @@ async function addSourceNativeFallbackRoutes(input: {
           recordFallbackRejection(diagnostics, "min_net_not_met");
           continue;
         }
+        if (
+          input.plan.policy.maxTotalFeesUsd !== undefined &&
+          compareDecimalStrings(addDecimalStrings(totalFeesUsd, localFeesUsd), input.plan.policy.maxTotalFeesUsd) > 0
+        ) {
+          recordFallbackRejection(diagnostics, "local_fee_cap");
+          continue;
+        }
         addedSteps.push(...localSwaps);
+        totalFeesUsd = addDecimalStrings(totalFeesUsd, localFeesUsd);
         expectedNetProfitUsd = addDecimalStrings(expectedNetProfitUsd, groupNetUsd);
         diagnostics.acceptedGroupCount += 1;
         for (const candidate of acceptedCandidates) {
@@ -488,6 +510,13 @@ async function addSourceNativeFallbackRoutes(input: {
           recordFallbackRejection(diagnostics, "min_net_not_met");
           continue;
         }
+        if (
+          input.plan.policy.maxTotalFeesUsd !== undefined &&
+          compareDecimalStrings(addDecimalStrings(totalFeesUsd, totalFeesUsdForGroup(prefixLocalFeesUsd, bridgeQuote.estimatedFeesUsd)), input.plan.policy.maxTotalFeesUsd) > 0
+        ) {
+          recordFallbackRejection(diagnostics, "bridge_fee_cap");
+          continue;
+        }
         acceptedBridge = {
           localSwaps: prefixSwaps,
           candidates: prefixCandidates,
@@ -514,6 +543,13 @@ async function addSourceNativeFallbackRoutes(input: {
         quote: acceptedBridge.quote,
       });
       expectedNetProfitUsd = addDecimalStrings(expectedNetProfitUsd, acceptedBridge.groupNetUsd);
+      totalFeesUsd = addDecimalStrings(
+        totalFeesUsd,
+        totalFeesUsdForGroup(
+          acceptedBridge.localSwaps.reduce((sum, swap) => addDecimalStrings(sum, swap.quote.estimatedFeesUsd), "0"),
+          acceptedBridge.quote.estimatedFeesUsd,
+        ),
+      );
       diagnostics.acceptedGroupCount += 1;
       for (const candidate of acceptedBridge.candidates) {
         replacedKeys.add(candidateKey(candidate));
@@ -675,6 +711,14 @@ function assertNotCancelled(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
     throw new SweepDustError("Preview was cancelled", "INVARIANT_FAILED", { stage: "preview_cancelled" });
   }
+}
+
+function planTotalFeesUsd(steps: readonly SweepStep[]): string {
+  return steps.reduce((sum, step) => addDecimalStrings(sum, step.quote.estimatedFeesUsd), "0");
+}
+
+function totalFeesUsdForGroup(localFeesUsd: string, bridgeFeeUsd: string): string {
+  return addDecimalStrings(localFeesUsd, bridgeFeeUsd);
 }
 
 function evmNativeRawToHuman(valueRaw: bigint): string {

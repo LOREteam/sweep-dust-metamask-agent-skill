@@ -1,4 +1,10 @@
-import { agentWalletExecutionAuthority } from "../agentWallet/executionAuthority.js";
+import {
+  agentWalletExecutionAuthority,
+  agentWalletExecutionAuthorityBlocker,
+  agentWalletExecutionAuthorityReasonCode,
+  agentWalletExecutionAuthorityRecoveryAction,
+  type AgentWalletExecutionAuthority,
+} from "../agentWallet/executionAuthority.js";
 import { REVIEWED_AGENT_WALLET_CLI_VERSION } from "../config/agentWalletCliContract.js";
 import { SweepDustError } from "../domain/errors.js";
 import { supportedChainById } from "../config/chains.js";
@@ -19,6 +25,7 @@ export interface SkillSweepDustPreviewInput {
   result: SweepPipelineResult;
   settings: SweepPipelineSettings;
   previewIntent: PreviewIntent;
+  env?: NodeJS.ProcessEnv;
   publicPreviewIntentToken?: string;
   includePublicPreviewIntentToken?: boolean;
 }
@@ -117,6 +124,30 @@ function inventoryCoverageExplanation(delta: number): Record<string, unknown> {
     nextAction: "Use previewBlockedCount, blockedReasonGroups, and blockedDiagnosticDetails for actionable blockers; change selected chains, token threshold, fee, or slippage only through a fresh preview.",
   };
 }
+export function resolveSkillExecutionAuthority(
+  env?: NodeJS.ProcessEnv,
+): AgentWalletExecutionAuthority {
+  const authority = agentWalletExecutionAuthority(env);
+  if (!authority.verified) {
+    return authority;
+  }
+  const source = authority.provenance?.source;
+  if (
+    source !== undefined &&
+    source !== "installed-signed-bundle" &&
+    source !== "verified-installed-cli" &&
+    source !== "local-operator-policy"
+  ) {
+    return {
+      verified: false,
+      blocker: agentWalletExecutionAuthorityBlocker,
+      reasonCode: agentWalletExecutionAuthorityReasonCode,
+      recoveryAction: agentWalletExecutionAuthorityRecoveryAction,
+    };
+  }
+  return authority;
+}
+
 export function buildSkillSweepDustPreviewResult(
   input: SkillSweepDustPreviewInput,
 ): Record<string, unknown> {
@@ -136,7 +167,7 @@ export function buildSkillSweepDustPreviewResult(
   const skippedByCategory = skillSkipCategoryCounts(preview.skipped);
   const sourceNativeFallback = sourceNativeFallbackSummary(input.result.plan.sourceNativeFallbackDiagnostics);
   const quotePlanReady = preview.steps.length > 0 && preview.scanCoverage?.complete !== false;
-  const executionAuthorityVerified = agentWalletExecutionAuthority().verified;
+  const executionAuthorityVerified = resolveSkillExecutionAuthority(input.env).verified;
   const submissionReady = quotePlanReady && executionAuthorityVerified;
   // Compatibility alias: historically this meant only that a complete quoted plan exists.
   const executionReady = quotePlanReady;
@@ -155,7 +186,7 @@ export function buildSkillSweepDustPreviewResult(
       ...(preview.destination
         ? {
           destinationChainId: preview.destination.chainId,
-          destinationToken: "native",
+          destinationToken: singleDestinationSkillFields(input.settings).destinationToken,
           destinationSymbol: preview.destination.symbol,
         }
         : {}),
@@ -214,6 +245,9 @@ export function buildSkillSweepDustPreviewResult(
         selectedPreviewValueUsd: preview.totals.grossUsd,
         maxDustUsdPerToken: input.settings.maxDustUsdPerToken,
         maxFeePerOperationUsd: input.settings.maxGasAndFeesUsd,
+        ...(input.settings.maxTotalFeesUsd !== undefined
+          ? { maxTotalFeesUsd: input.settings.maxTotalFeesUsd }
+          : {}),
         allowUneconomicSwaps: input.settings.allowUneconomicSwaps === true,
       },
       maxSlippagePercent,
@@ -237,8 +271,8 @@ export function buildSkillSweepDustPreviewResult(
       ...(sweepMode === "single-destination"
         ? {
           destinationChainId: singleDestinationSkillFields(input.settings).destinationChainId,
-          destinationToken: "native",
-      destinationSymbol: singleDestinationSkillFields(input.settings).destinationSymbol,
+          destinationToken: singleDestinationSkillFields(input.settings).destinationToken,
+          destinationSymbol: singleDestinationSkillFields(input.settings).destinationSymbol,
         }
         : {}),
       maxTotalSweepUsd: input.settings.maxTotalSweepUsd,
@@ -246,6 +280,9 @@ export function buildSkillSweepDustPreviewResult(
       cleanupCostUsd,
       maxDustUsdPerToken: input.settings.maxDustUsdPerToken,
       maxFeePerOperationUsd: input.settings.maxGasAndFeesUsd,
+      ...(input.settings.maxTotalFeesUsd !== undefined
+        ? { maxTotalFeesUsd: input.settings.maxTotalFeesUsd }
+        : {}),
       allowUneconomicSwaps: input.settings.allowUneconomicSwaps === true,
       maxSlippagePercent,
       quoteStrategy: [...(input.settings.quoteStrategy ?? [])],
@@ -502,7 +539,7 @@ export function buildSkillSweepDustExecuteSubmission(
       ...(sweepMode === "single-destination"
         ? {
           destinationChainId: singleDestinationSkillFields(input.settings).destinationChainId,
-          destinationToken: "native",
+          destinationToken: singleDestinationSkillFields(input.settings).destinationToken,
           destinationSymbol: singleDestinationSkillFields(input.settings).destinationSymbol,
         }
         : {}),
@@ -571,16 +608,10 @@ export function assertSkillSweepDustConsentMatchesBinding(input: SkillSweepDustC
   const sweepMode = explicitSkillSweepMode(input.settings);
   assertSkillConsentString(input.consent, "sweepMode", sweepMode);
   if (sweepMode === "single-destination") {
-    if (
-      input.settings.destinationChainId === undefined ||
-      (input.settings.destinationToken ?? "native") !== "native" ||
-      input.settings.destinationSymbol === undefined
-    ) {
-      throw skillConsentMismatch("destination");
-    }
-    assertSkillConsentNumber(input.consent, "destinationChainId", input.settings.destinationChainId);
-    assertSkillConsentString(input.consent, "destinationToken", "native");
-    assertSkillConsentString(input.consent, "destinationSymbol", input.settings.destinationSymbol);
+    const destination = singleDestinationSkillFields(input.settings);
+    assertSkillConsentNumber(input.consent, "destinationChainId", destination.destinationChainId);
+    assertSkillConsentString(input.consent, "destinationToken", destination.destinationToken);
+    assertSkillConsentString(input.consent, "destinationSymbol", destination.destinationSymbol);
   } else if (
     input.consent["destinationChainId"] !== undefined ||
     input.consent["destinationToken"] !== undefined ||
@@ -598,6 +629,9 @@ export function assertSkillSweepDustConsentMatchesBinding(input: SkillSweepDustC
     assertSkillConsentString(input.consent, "maxGasAndFeesUsd", input.settings.maxGasAndFeesUsd);
   }
   assertSkillConsentString(input.consent, "maxFeePerOperationUsd", input.settings.maxGasAndFeesUsd);
+  if (input.settings.maxTotalFeesUsd !== undefined || input.consent["maxTotalFeesUsd"] !== undefined) {
+    assertSkillConsentString(input.consent, "maxTotalFeesUsd", input.settings.maxTotalFeesUsd ?? "");
+  }
   assertSkillConsentBoolean(input.consent, "allowUneconomicSwaps", input.settings.allowUneconomicSwaps === true);
   const maxSlippagePercent = input.settings.maxSlippagePercent ?? DEFAULT_MAX_SLIPPAGE_PERCENT;
   if (input.consent["slippagePercent"] !== undefined) {
@@ -623,11 +657,13 @@ function explicitSkillSweepMode(settings: SweepPipelineSettings): "single-destin
 
 function singleDestinationSkillFields(settings: SweepPipelineSettings): {
   destinationChainId: number;
+  destinationToken: string;
   destinationSymbol: string;
 } {
+  const destinationToken = settings.destinationToken ?? "native";
   if (
     settings.destinationChainId === undefined ||
-    (settings.destinationToken ?? "native") !== "native" ||
+    !destinationToken ||
     settings.destinationSymbol === undefined
   ) {
     throw new SweepDustError("Skill single-destination route fields are required", "INVARIANT_FAILED", {
@@ -636,6 +672,7 @@ function singleDestinationSkillFields(settings: SweepPipelineSettings): {
   }
   return {
     destinationChainId: settings.destinationChainId,
+    destinationToken,
     destinationSymbol: settings.destinationSymbol,
   };
 }
@@ -1019,6 +1056,7 @@ const skillConsentKeys = new Set([
   "maxDustUsdPerToken",
   "maxGasAndFeesUsd",
   "maxFeePerOperationUsd",
+  "maxTotalFeesUsd",
   "allowUneconomicSwaps",
   "slippagePercent",
   "maxSlippagePercent",

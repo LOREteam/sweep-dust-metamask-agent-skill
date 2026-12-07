@@ -1,41 +1,57 @@
 # Sweep Dust Workflow
 
-Use this workflow for a dust sweep request through the bundled local runtime.
+Use this workflow for a dust sweep request through the bundled local runtime (`guard-mode-consent-bound`), following the 4-stage `skill.flow`: `inventory_scan` -> `preview` -> `bounded_consent` -> `chain_by_chain_execution`.
 
-The current packaged workflow is `quote-only`: it ends after a reviewed read-only Preview or refinement. It does not request consent, forward a password, wait for MFA, or submit a swap.
+Supported execution postures: **Guard Mode (`server-wallet` + `guard`)** and **Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`)**. Unencrypted BYOK and `beast` mode remain strictly blocked. Every execution requires a reviewed, non-expired Preview and separate, fresh exact consent.
 
-## Preview
+## 1. Preflight & Zero-Config Bootstrap
 
-1. Product inventory comes from MetaMask Agent Wallet; do not configure or use a remote portfolio-discovery URL. Ask once per local session only before token addresses are sent to optional external metadata, liquidity, or security risk providers. After approval, send the user's short request to Preview as `--intent "<request>" --allow-external-token-risk-lookup`; without approval use explicit `--risk-mode safe-only`. This permission can enrich risk evidence but cannot add inventory. The runtime deterministically expands source scope, sweep mode, and destination only when one explicit destination chain is present. If the user asks to keep funds on each network, use `per-chain-native` with no destination. If the user asks to collect into one network, use `single-destination` and require that explicit destination. Ask only when the mode, required route, or external-risk-lookup permission is ambiguous.
-2. In the ordinary flow, offer only token threshold, maximum slippage, and maximum fee per operation. The per-token threshold defaults to `100` USD and cannot exceed the shared `1000` USD hard cap. Maximum slippage defaults to `0.5%`, with no higher retry unless the user explicitly selects a higher maximum. The runtime then starts at `min(0.5%, maximum)` and retries at most once at that selected maximum. It also supplies native reserve defaults; expose a different first-attempt slippage only in Advanced/Operator surfaces. Do not ask for or show a separate aggregate total cap.
-3. Run `node <skill-directory>/scripts/sweep-dust.mjs inventory ...`. This lists balances but deliberately requests no quotes and cannot be executed.
-4. Show the compact `summary`, especially `summary.operationCount`, `summary.executionGroupCount`, `summary.expectedResult`, and `summary.recommendedAction`, with asset rows grouped by chain. Treat route-ready counts only as quote-planning evidence, not current execution authority. Each row uses its opaque `selectionId`; a symbol is display-only and may be duplicated across contracts. Inventory selection displays at most 50 rows and stays below 32 KB; after refine, advanced Preview includes all selected/blocked rows through the 512-row cap and stays below 400 KB.
-5. If present, show redacted `inventoryParity` as aggregate coverage only. Include `inventoryCoverageExplanation`, `blockedReasonGroups`, `blockedDiagnosticDetails`, and `blockedReasonExplanations` so the user can distinguish aggregate inventory coverage delta, raw-balance blockers such as `readOnlyRawBalanceUnavailable`, and route or destination quote coverage blockers without token-level data. Treat an incomplete source network as unknown, not empty: it blocks execution until a fresh Preview has complete ERC-20 coverage.
-6. Do not show or infer token addresses, symbols, wallet addresses, raw reasons, quote ids, polling ids, transaction hashes, calldata, approvals, provider payloads, or wallet secrets from inventory parity.
+Run bundled preflight first (cross-shell single-line):
 
-## Refine Selection
+```bash
+node <skill-directory>/scripts/sweep-dust.mjs preflight
+```
 
-1. Keep every asset below the requested threshold selected by default, unless the user removed it from the inventory list.
-2. To keep every retained asset, call bundled `refine` with no include/exclude flag. To remove visible rows, pass only those opaque ids with `--exclude-selection-ids`; hidden rows beyond the first 50 remain selected. Use `--include-selection-ids` only for an explicit include-only selection. When there is exactly one active local Preview session, omit the Preview handle; use `--preview-intent-token` only from retained transport state to disambiguate multiple sessions. Never pass a symbol or token address from the conversation.
-3. `refine` creates the fresh quoted read-only Preview. Show its fresh summary, `summary.recommendedAction`, and asset groups. Do not describe it as executable or submission-ready. Do not show or ask the user to copy Preview or registry hashes; the runtime retains them for internal binding.
-4. Excluded assets are filtered before quote planning, so the runtime does not request quotes for them. If selection changes later, the quoted Preview and consent become stale.
+On first run, the runtime auto-initializes a 32-byte hex `SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY` into owned non-symlink `<state-root>/runtime.env` (`0600`) and safely adopts eligible legacy state directories. Inspect `walletMode`, `passwordRequiredForExecute`, and `executeReady`. Stop if Agent Wallet is unauthenticated, unencrypted BYOK, or `beast` mode.
 
-## Current Stop Boundary
+## 2. Preview & Smart 1-Question Clarification
 
-1. Stop after showing the reviewed quoted Preview and blocked items.
-2. Do not ask for consent, a password, an unlock action, Guard Mode approval, or MFA.
-3. If `consent` or `execute` is requested, return the bounded `agent_wallet_execution_authority` blocker. The blocker occurs before local Preview/consent consumption, password or unlock access, Agent Wallet process spawn, or transaction submission.
-4. If any quote expires, discard its submission eligibility and create a fresh Preview. Prior approval or consent never carries over.
+1. Product inventory comes from MetaMask Agent Wallet (bounded concurrency `4`). Never configure a remote portfolio-discovery URL. For unknown ERC-20 dust, ask once per session before sending token addresses to external risk providers and pass `--allow-external-token-risk-lookup` with `--intent "<request>"` (or pass `--risk-mode safe-only` if declined).
+2. Translate the user's request (up to 500 chars across 12+ languages) into `--intent "<request>"`. If the mode or destination is ambiguous (e.g. `ambiguous_any_destination`), ask **one** short clarification question in the user's language while preserving already-extracted parameters (such as `--max-dust-usd 10`).
+3. Profitability-first default: `--allow-uneconomic-swaps` defaults to `false` (strictly positive net USD). Pass `--allow-uneconomic-swaps true` only when the user explicitly chooses cleanup over net profit.
+4. For `single-destination`, accept native destinations (`--destination-symbol`) or curated ERC-20 destination tokens (`--destination-token <symbol-or-address>`). `per-chain-native` omits destination flags.
+5. In the ordinary flow, offer per-token threshold (default `100` USD, cap `1000`), maximum fee per operation, total fee cap (`--max-total-fees-usd`, default `10`, cap `100`), and maximum slippage (default `0.5%`, cap `10%`, single retry at max if higher than `0.5%`).
+6. Run `node <skill-directory>/scripts/sweep-dust.mjs inventory ...` when interactive row selection is needed before quoting. Show `summary` (`operationCount`, `executionGroupCount`, `expectedResult`, `recommendedAction`) and chain-grouped rows using opaque `selectionId`s. Inventory selection displays up to 50 rows (<32 KB); quoted `preview`/`refine` returns all selected and blocked rows through the 512-row `assets` cap (<400 KB).
+7. If present, show redacted `inventoryParity` as aggregate coverage only (`inventoryCoverageExplanation`, `blockedReasonGroups`, `blockedDiagnosticDetails`, `blockedReasonExplanations`, `readOnlyRawBalanceUnavailable`). Treat an incomplete source network as unknown, not empty.
 
-## Future Authority-Enabled Flow
+## 3. Refine Selection
 
-This section is explicitly future behavior, not a current package capability. After independently verified execution authority is installed and reverified at the final pre-spawn boundary, the user must review a fresh Preview and provide separate, fresh, exact consent for it. Any quote expiry, changed selection or setting, changed registry/runtime, or lost/expired proof requires another fresh Preview and another fresh consent. Execution remains sequential and non-atomic; pending, broadcasting, queued, and approval-waiting states are not completion.
+1. Keep every eligible asset below the threshold selected by default unless the user excluded it.
+2. Call `node <skill-directory>/scripts/sweep-dust.mjs refine` with `--exclude-selection-ids` or `--include-selection-ids` (and `--max-total-fees-usd` / `--progress-jsonl` when needed). Omit `--preview-intent-token` when one active session exists; use it only from retained transport state to disambiguate multiple sessions. Never pass symbols or token addresses as selection ids.
+3. Show the fresh quoted Preview summary, fees, expected/minimum receive amounts, and blockers. Do not expose `previewHash`, `tokenRegistryHash`, or `previewIntentToken`.
+
+## 4. Explicit Consent & Chain-by-Chain Execute
+
+1. Present the exact reviewed Preview and wait for explicit user approval. Never infer approval from the Preview request itself.
+2. After explicit user approval, issue the one-time 5-minute `consentProof`:
+
+```bash
+node <skill-directory>/scripts/sweep-dust.mjs consent
+```
+
+3. Submit execution with that `consentProof`:
+
+```bash
+node <skill-directory>/scripts/sweep-dust.mjs execute --consent-proof <proof>
+```
+
+4. **Password handling (Encrypted Local BYOK only):** Never ask the user to paste a password, mnemonic, or private key in chat, and never write `MM_PASSWORD` to `runtime.env` or disk. In an interactive terminal, `execute` prompts securely on `stderr` for the local BYOK unlock password before consuming `consentProof`. In non-TTY contexts without volatile `MM_PASSWORD`, `execute` fails closed cleanly without consuming `consentProof` so the user can run `execute` directly in their terminal.
+5. **Sequential & partial completion:** Execution runs sequentially per source group and is non-atomic. `awaiting_mfa`, `pending`, `broadcasted`, and `approved` are non-terminal; poll with `node <skill-directory>/scripts/sweep-dust.mjs status --sweep-id <id>`. Any uncompleted Stage-2 target conversion stops as `partially_completed` (`stage2_target_conversion_requires_fresh_preview`) and never silently re-quotes.
+6. If any quote expires or any bound parameter changes, discard the old Preview and run a fresh Preview plus fresh exact consent. Prior approval or consent never carries over.
 
 ## Prohibitions
 
 - Do not call `mm swap`, `mm execute`, or any Agent Wallet execute command directly from the Skill agent.
-- Use only bundled `preflight`, `inventory`, `preview`, and `refine` for the current product flow. `status` is read-only recovery inspection; `consent` and `execute` are unavailable without separately verified execution authority.
-- Never ask for consent or invoke `execute` in the current quote-only package.
-- Submit no raw calldata.
-- Submit no raw transaction objects, router payloads, approvals, provider requests, or external execution fallback.
-- Expose no quote ids, polling ids, transaction hashes, raw Agent Wallet output, provider payloads, or wallet secrets in user-facing workflow output.
+- Use only the 8 bundled public commands (`preflight`, `--preflight`, `inventory`, `preview`, `refine`, `consent`, `execute`, `status`).
+- Submit no raw calldata, raw transaction objects, router payloads, approvals, provider requests, or external execution fallback.
+- Expose no quote ids, polling ids, transaction hashes, wallet/token addresses, raw Agent Wallet output, provider payloads, or wallet secrets in user-facing output.

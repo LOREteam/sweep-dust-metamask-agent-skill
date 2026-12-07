@@ -211,4 +211,15 @@ describe("AtomicFileStatusStore", () => {
       status: "queued",
     });
   });
+
+  it("fails closed on plaintext audit lines when an encryption key is configured", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-dust-audit-plaintext-downgrade-"));
+    const filePath = join(dir, "audit.jsonl");
+    new FileStatusStore(filePath, () => 123).addEvent("sweep-1", "executing", "Executing");
+
+    expect(() => readAuditEvents(filePath, "sweep-1", { encryptionKey: "test-local-state-encryption-key" }))
+      .toThrow("JSONL payload could not be decrypted");
+    expect(() => new FileStatusStore(filePath, () => 123, { encryptionKey: "test-local-state-encryption-key" }))
+      .toThrow("JSONL payload could not be decrypted");
+  });
 });

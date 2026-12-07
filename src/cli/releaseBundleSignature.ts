@@ -18,6 +18,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { SweepDustError } from "../domain/errors.js";
 import { readBoundedRegularFile } from "../storage/boundedFile.js";
 import { verifyReleaseBundle } from "./releaseBundleVerifier.js";
+import { releaseSbomFileName } from "./releaseSbom.js";
+import { verifySkillPackage } from "./skillPackage.js";
 
 const SIGNED_FILE = "release-manifest.json";
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -44,12 +46,14 @@ export interface SignReleaseBundleInput {
   bundleDir: string;
   privateKeyPem: string;
   signaturePath?: string;
+  reviewedRootDir?: string;
 }
 
 export interface VerifyReleaseBundleSignatureInput {
   bundleDir: string;
   publicKeyPem: string;
   signaturePath?: string;
+  reviewedRootDir?: string;
 }
 
 export interface ReleaseBundleSignatureResult {
@@ -71,7 +75,7 @@ interface ReleaseBundleSignatureCliInput {
 }
 
 export function signReleaseBundle(input: SignReleaseBundleInput): SignReleaseBundleResult {
-  const bundle = assertValidBundle(input.bundleDir);
+  const bundle = assertValidBundle(input.bundleDir, input.reviewedRootDir);
   const manifestBytes = bundle.manifestBytes;
   const privateKey = parseEd25519PrivateKey(input.privateKeyPem);
   const publicKey = createPublicKey(privateKey);
@@ -103,7 +107,7 @@ export function signReleaseBundle(input: SignReleaseBundleInput): SignReleaseBun
 export function verifyReleaseBundleSignature(
   input: VerifyReleaseBundleSignatureInput,
 ): ReleaseBundleSignatureResult {
-  const bundle = assertValidBundle(input.bundleDir);
+  const bundle = assertValidBundle(input.bundleDir, input.reviewedRootDir);
   const manifestBytes = bundle.manifestBytes;
   const signaturePath = resolveSignaturePath(bundle.bundleDir, input.signaturePath);
   assertDetachedOutputPath(bundle.bundleDir, signaturePath);
@@ -137,8 +141,12 @@ export function verifyReleaseBundleSignature(
 export function runReleaseBundleSignerCli(input: ReleaseBundleSignatureCliInput = {}): string {
   const argv = input.argv ?? process.argv.slice(2);
   const env = input.env ?? process.env;
-  const bundleDir = requiredArg(argv, "--bundle", "Release bundle signing requires --bundle <path>");
-  const privateKeyPath = stringArg(argv, "--private-key") ?? env["SWEEP_DUST_RELEASE_BUNDLE_PRIVATE_KEY_PATH"];
+  const parsedArgs = parseSignatureCliArgs(argv, ["--bundle", "--private-key", "--signature", "--root"]);
+  const bundleDir = parsedArgs.get("--bundle");
+  if (!bundleDir) {
+    throw invariantFailure("Release bundle signing requires --bundle <path>");
+  }
+  const privateKeyPath = parsedArgs.get("--private-key") ?? env["SWEEP_DUST_RELEASE_BUNDLE_PRIVATE_KEY_PATH"];
   if (!privateKeyPath) {
     throw invariantFailure(
       "Release bundle signing requires --private-key or SWEEP_DUST_RELEASE_BUNDLE_PRIVATE_KEY_PATH",
@@ -146,40 +154,60 @@ export function runReleaseBundleSignerCli(input: ReleaseBundleSignatureCliInput 
   }
   assertKeyPathOutsideBundle(bundleDir, privateKeyPath, "private key");
 
-  const signaturePath = stringArg(argv, "--signature") ?? env["SWEEP_DUST_RELEASE_BUNDLE_SIGNATURE_PATH"];
+  const signaturePath = parsedArgs.get("--signature") ?? env["SWEEP_DUST_RELEASE_BUNDLE_SIGNATURE_PATH"];
+  const reviewedRootDir = parsedArgs.get("--root");
   return `${JSON.stringify(signReleaseBundle({
     bundleDir,
     privateKeyPem: readKeyFile(privateKeyPath, "private key"),
     ...(signaturePath ? { signaturePath } : {}),
+    ...(reviewedRootDir ? { reviewedRootDir } : {}),
   }), null, 2)}\n`;
 }
 
 export function runReleaseBundleSignatureVerifierCli(input: ReleaseBundleSignatureCliInput = {}): string {
   const argv = input.argv ?? process.argv.slice(2);
   const env = input.env ?? process.env;
-  const bundleDir = requiredArg(argv, "--bundle", "Release bundle signature verification requires --bundle <path>");
-  const publicKeyPath = stringArg(argv, "--public-key") ?? env["SWEEP_DUST_RELEASE_BUNDLE_PUBLIC_KEY_PATH"];
+  const parsedArgs = parseSignatureCliArgs(argv, ["--bundle", "--public-key", "--signature", "--root"]);
+  const bundleDir = parsedArgs.get("--bundle");
+  if (!bundleDir) {
+    throw invariantFailure("Release bundle signature verification requires --bundle <path>");
+  }
+  const publicKeyPath = parsedArgs.get("--public-key") ?? env["SWEEP_DUST_RELEASE_BUNDLE_PUBLIC_KEY_PATH"];
   if (!publicKeyPath) {
     throw invariantFailure(
       "Release bundle signature verification requires --public-key or SWEEP_DUST_RELEASE_BUNDLE_PUBLIC_KEY_PATH",
     );
   }
 
-  const signaturePath = stringArg(argv, "--signature") ?? env["SWEEP_DUST_RELEASE_BUNDLE_SIGNATURE_PATH"];
+  const signaturePath = parsedArgs.get("--signature") ?? env["SWEEP_DUST_RELEASE_BUNDLE_SIGNATURE_PATH"];
+  const reviewedRootDir = parsedArgs.get("--root");
   return `${JSON.stringify(verifyReleaseBundleSignature({
     bundleDir,
     publicKeyPem: readKeyFile(publicKeyPath, "public key"),
     ...(signaturePath ? { signaturePath } : {}),
+    ...(reviewedRootDir ? { reviewedRootDir } : {}),
   }), null, 2)}\n`;
 }
 
-function assertValidBundle(bundleDir: string): { bundleDir: string; fileCount: number; manifestBytes: Buffer } {
+function assertValidBundle(
+  bundleDir: string,
+  reviewedRootDir?: string,
+): { bundleDir: string; fileCount: number; manifestBytes: Buffer } {
   const resolvedBundleDir = resolve(bundleDir);
   const manifestPath = join(resolvedBundleDir, SIGNED_FILE);
   const manifestBeforeVerification = readBoundedFile(manifestPath, MAX_MANIFEST_BYTES, "release manifest");
+  const standaloneSkillPackage = isStandaloneSkillPackage(resolvedBundleDir, manifestBeforeVerification);
   let report;
   try {
-    report = verifyReleaseBundle({ bundleDir: resolvedBundleDir });
+    report = standaloneSkillPackage
+      ? verifySkillPackage({
+        packageDir: resolvedBundleDir,
+        ...(reviewedRootDir ? { reviewedRootDir } : {}),
+      })
+      : verifyReleaseBundle({
+        bundleDir: resolvedBundleDir,
+        ...(reviewedRootDir ? { reviewedRootDir } : {}),
+      });
   } catch {
     throw invariantFailure("Release bundle integrity verification could not be completed");
   }
@@ -195,6 +223,18 @@ function assertValidBundle(bundleDir: string): { bundleDir: string; fileCount: n
     fileCount: report.fileCount,
     manifestBytes: manifestAfterVerification,
   };
+}
+
+function isStandaloneSkillPackage(bundleDir: string, manifestBytes: Buffer): boolean {
+  if (existsSync(join(bundleDir, releaseSbomFileName))) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(manifestBytes.toString("utf8")) as unknown;
+    return isPlainRecord(parsed) && parsed["packageName"] === "sweep-dust";
+  } catch {
+    return false;
+  }
 }
 
 function resolveSignaturePath(bundleDir: string, signaturePath?: string): string {
@@ -353,21 +393,21 @@ function writeDetachedArtifact(path: string, serialized: string): boolean {
   }
 }
 
-function requiredArg(argv: string[], flag: string, message: string): string {
-  const value = stringArg(argv, flag);
-  if (!value) {
-    throw invariantFailure(message);
+function parseSignatureCliArgs(argv: string[], allowedFlags: readonly string[]): Map<string, string> {
+  const allowed = new Set(allowedFlags);
+  const values = new Map<string, string>();
+  if (argv.length % 2 !== 0) {
+    throw invariantFailure("Release signature CLI requires --flag <value> arguments");
   }
-  return value;
-}
-
-function stringArg(argv: string[], flag: string): string | undefined {
-  const index = argv.indexOf(flag);
-  if (index === -1) {
-    return undefined;
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index];
+    const value = argv[index + 1];
+    if (!flag || !allowed.has(flag) || !value || value.startsWith("--") || values.has(flag)) {
+      throw invariantFailure(`Release signature CLI accepts only unique ${allowedFlags.join(", ")} arguments`);
+    }
+    values.set(flag, value);
   }
-  const value = argv[index + 1];
-  return value && !value.startsWith("--") ? value : undefined;
+  return values;
 }
 
 function fingerprint(publicKey: KeyObject): string {

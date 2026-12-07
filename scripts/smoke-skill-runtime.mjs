@@ -16,11 +16,18 @@ try {
   const installedSkillDir = join(temporaryRoot, "sweep-dust");
   const fakeExecuteCountPath = join(temporaryRoot, "fake-execute-count.log");
   const fakeReadOnlyProbePath = join(temporaryRoot, "fake-read-only-probe.log");
-  const fakeMmPath = writeReviewedFakeAgentWalletCli(
+  const guardFakeMmPath = writeReviewedFakeAgentWalletCli(
     temporaryRoot,
-    "main",
-    fakeMmSource(fakeExecuteCountPath, fakeReadOnlyProbePath),
+    "guard",
+    fakeMmSource(fakeExecuteCountPath, fakeReadOnlyProbePath, "server-wallet"),
   );
+  const byokFakeMmPath = writeReviewedFakeAgentWalletCli(
+    temporaryRoot,
+    "byok",
+    fakeMmSource(fakeExecuteCountPath, fakeReadOnlyProbePath, "byok"),
+  );
+
+  const coldStartStateRoot = join(temporaryRoot, "state");
   const result = spawnSync(
     process.execPath,
     [
@@ -31,7 +38,7 @@ try {
     {
       cwd: temporaryRoot,
       encoding: "utf8",
-      env: smokeEnvironment(join(temporaryRoot, "state")),
+      env: coldStartEnvironment(coldStartStateRoot),
       timeout: 30_000,
       windowsHide: true,
     },
@@ -50,12 +57,52 @@ try {
   if (
     !isRecord(output) ||
     output["mode"] !== "preflight" ||
+    output["ready"] !== true ||
     output["execute"] !== false ||
     !isRecord(output["boundaries"]) ||
     output["boundaries"]["serverRequired"] !== false ||
     output["boundaries"]["externalComparisonProviders"] !== false
   ) {
     throw new Error("standalone skill runtime did not return the skill-only preflight contract");
+  }
+  const runtimeEnvPath = join(coldStartStateRoot, "runtime.env");
+  if (!existsSync(runtimeEnvPath)) {
+    throw new Error("standalone skill runtime did not bootstrap runtime.env on cold start");
+  }
+  const runtimeEnvMatch = /^SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY=([a-f0-9]{64})$/mu.exec(
+    readFileSync(runtimeEnvPath, "utf8"),
+  );
+  if (!runtimeEnvMatch) {
+    throw new Error("standalone skill runtime did not persist a 64-hex key in runtime.env");
+  }
+  const bootstrappedKey = runtimeEnvMatch[1];
+  if (`${result.stdout}\n${result.stderr}`.includes(bootstrappedKey)) {
+    throw new Error("standalone skill runtime leaked the bootstrapped local state key");
+  }
+
+  const secondColdStart = spawnSync(
+    process.execPath,
+    [
+      join(installedSkillDir, "scripts", "sweep-dust.mjs"),
+      "preflight",
+      "--offline",
+    ],
+    {
+      cwd: temporaryRoot,
+      encoding: "utf8",
+      env: coldStartEnvironment(coldStartStateRoot),
+      timeout: 30_000,
+      windowsHide: true,
+    },
+  );
+  if (secondColdStart.status !== 0) {
+    throw new Error("standalone skill runtime failed on second cold-start preflight");
+  }
+  const secondRuntimeEnvMatch = /^SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY=([a-f0-9]{64})$/mu.exec(
+    readFileSync(runtimeEnvPath, "utf8"),
+  );
+  if (!secondRuntimeEnvMatch || secondRuntimeEnvMatch[1] !== bootstrappedKey) {
+    throw new Error("standalone skill runtime did not reuse the persisted runtime.env key");
   }
 
   const rejectedPreviewStateRoot = join(temporaryRoot, "rejected-preview-state");
@@ -70,7 +117,7 @@ try {
     {
       cwd: temporaryRoot,
       encoding: "utf8",
-      env: smokeEnvironment(rejectedPreviewStateRoot),
+      env: coldStartEnvironment(rejectedPreviewStateRoot),
       timeout: 30_000,
       windowsHide: true,
     },
@@ -83,7 +130,7 @@ try {
     rejectedPreviewError["error"] !== "Unknown bundled skill Preview argument" ||
     JSON.stringify(rejectedPreviewError).includes(untrustedPreviewArgumentValue) ||
     existsSync(join(rejectedPreviewStateRoot, "state.sqlite")) ||
-    existsSync(join(rejectedPreviewStateRoot, "preview-sessions"))
+    existsSync(join(rejectedPreviewStateRoot, "previews"))
   ) {
     throw new Error("standalone skill runtime did not reject an unreviewed Preview argument safely");
   }
@@ -105,7 +152,7 @@ try {
     {
       cwd: temporaryRoot,
       encoding: "utf8",
-      env: smokeEnvironment(previewStateRoot, fakeMmPath),
+      env: smokeEnvironment(previewStateRoot, guardFakeMmPath),
       timeout: 30_000,
       windowsHide: true,
     },
@@ -125,8 +172,8 @@ try {
     previewSummary["operationCount"] !== 1 ||
     previewSummary["sweepMode"] !== "single-destination" ||
     previewSummary["quotePlanReady"] !== true ||
-    previewSummary["executionAuthorityVerified"] !== false ||
-    previewSummary["submissionReady"] !== false ||
+    previewSummary["executionAuthorityVerified"] !== true ||
+    previewSummary["submissionReady"] !== true ||
     !isRecord(previewSummary["fees"])
   ) {
     throw new Error(`standalone skill runtime did not return the mocked Preview contract: ${JSON.stringify(previewSummary ?? {})}`);
@@ -144,7 +191,7 @@ try {
       throw new Error(`standalone skill Preview exposed forbidden value ${forbidden}`);
     }
   }
-  const previewSessionDirectory = join(previewStateRoot, "preview-sessions");
+  const previewSessionDirectory = join(previewStateRoot, "previews");
   const previewSessionFiles = readdirSync(previewSessionDirectory).filter((name) => name.endsWith(".json"));
   if (previewSessionFiles.length !== 1) {
     throw new Error("standalone skill Preview did not create exactly one encrypted session");
@@ -164,68 +211,76 @@ try {
     skillScriptPath: join(installedSkillDir, "scripts", "sweep-dust.mjs"),
     cwd: temporaryRoot,
     stateRoot: previewStateRoot,
-    fakeMmPath,
+    fakeMmPath: guardFakeMmPath,
   });
-  const executeArguments = [
-    join(installedSkillDir, "scripts", "sweep-dust.mjs"),
-    "execute",
-    "--consent-proof", consentProof,
-    "--idempotency-key", "standalone-smoke-0001",
-  ];
-  const executeResult = spawnSync(process.execPath, executeArguments, {
+
+  const byokStateRoot = join(temporaryRoot, "byok-preview-state");
+  const byokPreviewResult = spawnSync(
+    process.execPath,
+    [
+      join(installedSkillDir, "scripts", "sweep-dust.mjs"),
+      "preview",
+      "--sweep-mode", "single-destination",
+      "--source-chains", "8453",
+      "--destination-chain", "8453",
+      "--destination-symbol", "ETH",
+      "--max-per-token-usd", "25",
+      "--max-fee-per-operation-usd", "0.1",
+      "--max-slippage", "5",
+      "--native-gas-reserve-usd", "0.1",
+      "--min-net-usd", "0",
+    ],
+    {
+      cwd: temporaryRoot,
+      encoding: "utf8",
+      env: smokeEnvironment(byokStateRoot, byokFakeMmPath),
+      timeout: 30_000,
+      windowsHide: true,
+    },
+  );
+  if (byokPreviewResult.error || byokPreviewResult.status !== 0) {
+    throw new Error(`standalone skill BYOK Preview failed: ${byokPreviewResult.stderr}`);
+  }
+  const byokConsentProof = runStandaloneConsent({
+    skillScriptPath: join(installedSkillDir, "scripts", "sweep-dust.mjs"),
     cwd: temporaryRoot,
-    encoding: "utf8",
-    env: smokeEnvironment(previewStateRoot, fakeMmPath),
-    timeout: 30_000,
-    windowsHide: true,
+    stateRoot: byokStateRoot,
+    fakeMmPath: byokFakeMmPath,
   });
-  if (executeResult.error) {
-    throw executeResult.error;
+  const byokExecuteResult = spawnSync(
+    process.execPath,
+    [
+      join(installedSkillDir, "scripts", "sweep-dust.mjs"),
+      "execute",
+      "--consent-proof", byokConsentProof,
+      "--idempotency-key", "standalone-smoke-byok-no-tty",
+    ],
+    {
+      cwd: temporaryRoot,
+      encoding: "utf8",
+      env: smokeEnvironment(byokStateRoot, byokFakeMmPath),
+      timeout: 30_000,
+      windowsHide: true,
+    },
+  );
+  if (byokExecuteResult.error) {
+    throw byokExecuteResult.error;
   }
-  const executeOutput = JSON.parse(executeResult.stdout || "{}");
-  const executionResult = isRecord(executeOutput) && isRecord(executeOutput["result"])
-    ? executeOutput["result"]
-    : undefined;
-  const outcomeSummary = isRecord(executionResult) && isRecord(executionResult["outcomeSummary"])
-    ? executionResult["outcomeSummary"]
-    : undefined;
-  const failedAssets = isRecord(outcomeSummary) && Array.isArray(outcomeSummary["failedAssets"])
-    ? outcomeSummary["failedAssets"]
-    : [];
-  const publicFailure = failedAssets.find((asset) => (
-    isRecord(asset) && asset["reasonCode"] === "agent_wallet_execution_failed"
-  ));
-  const failure = parseBoundedPublicFailure(executeResult.stderr || executeResult.stdout);
-  const authorityRejected =
-    executeResult.status === 1 &&
-    failure.code === "AGENT_WALLET_NOT_READY" &&
-    failure.error === "MetaMask Agent Wallet swap execution is disabled until an independently signed full-package manifest is verified.";
-  const operationFailedClosed =
-    executeResult.status === 0 &&
-    isRecord(executeOutput) &&
-    isRecord(executeOutput["job"]) &&
-    executeOutput["job"]["status"] !== "completed" &&
-    executeOutput["duplicate"] === false &&
-    isRecord(executeOutput["runtime"]) &&
-    executeOutput["runtime"]["serverRequired"] === false &&
-    isRecord(executionResult) &&
-    executionResult["status"] === "failed" &&
-    executionResult["completionEvidence"] === "none" &&
-    executionResult["independentFinalityVerified"] === false &&
-    executionResult["transactionHashCount"] === 0 &&
-    executionResult["userOperationHashCount"] === 0 &&
-    executionResult["quoteIdCount"] === 0 &&
-    executionResult["pollingIdCount"] === 0 &&
-    isRecord(publicFailure) &&
-    publicFailure["reason"] === "MetaMask Agent Wallet did not complete this operation." &&
-    Buffer.byteLength(publicFailure["reason"], "utf8") <= 160;
-  if (!authorityRejected && !operationFailedClosed) {
-    throw new Error(`standalone skill runtime did not fail closed safely (${failure.code}: ${failure.error})`);
+  const byokFailure = parseBoundedPublicFailure(byokExecuteResult.stderr || byokExecuteResult.stdout);
+  if (
+    byokExecuteResult.status !== 1 ||
+    byokFailure.code !== "AGENT_WALLET_NOT_READY" ||
+    byokFailure.error !==
+      "Encrypted BYOK execution requires local runtime unlock. Run this execute command directly in your terminal to unlock locally."
+  ) {
+    throw new Error(
+      `standalone skill non-TTY BYOK execute did not fail closed safely (${byokFailure.code}: ${byokFailure.error})`,
+    );
   }
-  const serializedExecute = `${executeResult.stdout}\n${executeResult.stderr}`;
+  const serializedExecute = `${byokExecuteResult.stdout}\n${byokExecuteResult.stderr}`;
   for (const forbidden of [
     consentProof,
-    "standalone-smoke-placeholder-not-a-secret",
+    byokConsentProof,
     "MM_PASSWORD",
     "smoke-private-quote-handle",
     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
@@ -257,7 +312,7 @@ try {
     {
       cwd: temporaryRoot,
       encoding: "utf8",
-      env: smokeEnvironment(tamperedStateRoot, fakeMmPath),
+      env: smokeEnvironment(tamperedStateRoot, guardFakeMmPath),
       timeout: 30_000,
       windowsHide: true,
     },
@@ -276,9 +331,9 @@ try {
     skillScriptPath: join(installedSkillDir, "scripts", "sweep-dust.mjs"),
     cwd: temporaryRoot,
     stateRoot: tamperedStateRoot,
-    fakeMmPath,
+    fakeMmPath: guardFakeMmPath,
   });
-  const tamperedSessionDirectory = join(tamperedStateRoot, "preview-sessions");
+  const tamperedSessionDirectory = join(tamperedStateRoot, "previews");
   const tamperedSessionFiles = readdirSync(tamperedSessionDirectory).filter((name) => name.endsWith(".json"));
   if (tamperedSessionFiles.length !== 1) {
     throw new Error("standalone skill tamper Preview did not create exactly one session");
@@ -296,28 +351,16 @@ try {
     {
       cwd: temporaryRoot,
       encoding: "utf8",
-      env: smokeEnvironment(tamperedStateRoot, fakeMmPath),
+      env: smokeEnvironment(tamperedStateRoot, guardFakeMmPath),
       timeout: 30_000,
       windowsHide: true,
     },
   );
   const tamperedExecuteError = parseJsonStderr(tamperedExecuteResult.stderr);
-  const tamperedExecuteFailure = parseBoundedPublicFailure(
-    tamperedExecuteResult.stderr || tamperedExecuteResult.stdout,
-  );
-  const tamperedExecuteRejectedBeforeSpawn =
-    tamperedExecuteResult.status === 1 &&
-    isRecord(tamperedExecuteError) &&
-    (
-      tamperedExecuteError["code"] === "PREVIEW_INTENT_INVALID" ||
-      (
-        tamperedExecuteFailure.code === "AGENT_WALLET_NOT_READY" &&
-        tamperedExecuteFailure.error ===
-          "MetaMask Agent Wallet swap execution is disabled until an independently signed full-package manifest is verified."
-      )
-    );
   if (
-    !tamperedExecuteRejectedBeforeSpawn
+    tamperedExecuteResult.status !== 1 ||
+    !isRecord(tamperedExecuteError) ||
+    tamperedExecuteError["code"] !== "PREVIEW_INTENT_INVALID"
   ) {
     throw new Error("standalone skill runtime did not reject the tampered execute before spawn");
   }
@@ -331,7 +374,7 @@ try {
   const readOnlyProbeResults = existsSync(fakeReadOnlyProbePath)
     ? readFileSync(fakeReadOnlyProbePath, "utf8").trim().split(/\r?\n/u).filter(Boolean)
     : [];
-  if (readOnlyProbeResults.length === 0 || readOnlyProbeResults.some((result) => result !== "clean")) {
+  if (readOnlyProbeResults.length === 0 || readOnlyProbeResults.some((item) => item !== "clean")) {
     throw new Error("standalone skill runtime did not preserve credential-free read-only capability probing");
   }
 
@@ -341,7 +384,7 @@ try {
     {
       cwd: temporaryRoot,
       encoding: "utf8",
-      env: smokeEnvironment(join(temporaryRoot, "state")),
+      env: coldStartEnvironment(join(temporaryRoot, "state")),
       timeout: 30_000,
       windowsHide: true,
     },
@@ -368,7 +411,7 @@ try {
     {
       cwd: temporaryRoot,
       encoding: "utf8",
-      env: smokeEnvironment(join(temporaryRoot, "state")),
+      env: coldStartEnvironment(join(temporaryRoot, "state")),
       timeout: 30_000,
       windowsHide: true,
     },
@@ -390,11 +433,14 @@ try {
     nodeModulesRequired: false,
     legacyCliIncluded: false,
     externalComparisonProvidersIncluded: false,
+    coldStartKeyBootstrapped: true,
+    executionAuthorityVerified: true,
+    submissionReady: true,
     mockedPreview: true,
     mockedPreviewAssetCount: 2,
     encryptedPreviewSession: true,
-    consentProofBound: false,
-    consentBlockedBeforeConsumption: true,
+    consentProofBound: true,
+    nonTtyByokBlocked: true,
     readOnlyCapabilityProbe: true,
     readOnlyCredentialsForwarded: false,
     executeFailClosed: true,
@@ -408,32 +454,40 @@ try {
   rmSync(temporaryRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-function smokeEnvironment(stateRoot, fakeMmPath) {
-  const ordinaryMmHome = `${stateRoot}-ordinary-mm-home`;
-  const byokMmHome = `${stateRoot}-byok-mm-home`;
-  if (fakeMmPath) {
-    mkdirSync(ordinaryMmHome, { recursive: true });
-    mkdirSync(byokMmHome, { recursive: true });
-  }
+function coldStartEnvironment(stateRoot) {
   const env = {
     SWEEP_DUST_HOME: stateRoot,
-    SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY: "standalone-smoke-local-state-key",
-    SWEEP_DUST_PREVIEW_INTENT_SECRET: "standalone-smoke-preview-intent-secret",
-    SWEEP_DUST_PREVIEW_SESSION_DIR: join(stateRoot, "preview-sessions"),
-    SWEEP_DUST_SQLITE_PATH: join(stateRoot, "state.sqlite"),
-    SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT: "I_UNDERSTAND_LOCAL_BYOK_IS_NOT_GUARD_MODE",
-    MM_PASSWORD: "standalone-smoke-placeholder-not-a-secret",
-    ...(fakeMmPath ? {
-      MM_CLI_PATH: fakeMmPath,
-      MM_HOME: ordinaryMmHome,
-      SWEEP_DUST_BYOK_MM_HOME: byokMmHome,
-    } : {}),
   };
-  for (const key of ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP"]) {
+  for (const key of [
+    "PATH",
+    "Path",
+    "SystemRoot",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "NODE_ENV",
+    "SWEEP_DUST_TEST_ALLOW_UNVERIFIED_PRIVATE_ACL",
+    "SWEEP_DUST_TEST_TEMP_ROOT",
+  ]) {
     if (process.env[key]) {
       env[key] = process.env[key];
     }
   }
+  return env;
+}
+
+function smokeEnvironment(stateRoot, fakeMmPath) {
+  const ordinaryMmHome = `${stateRoot}-ordinary-mm-home`;
+  if (fakeMmPath) {
+    mkdirSync(ordinaryMmHome, { recursive: true });
+  }
+  const env = {
+    ...coldStartEnvironment(stateRoot),
+    ...(fakeMmPath ? {
+      MM_CLI_PATH: fakeMmPath,
+      MM_HOME: ordinaryMmHome,
+    } : {}),
+  };
   return env;
 }
 
@@ -443,24 +497,27 @@ function writeReviewedFakeAgentWalletCli(root, name, source) {
   mkdirSync(dirname(entryPoint), { recursive: true });
   writeFileSync(
     join(packageRoot, "package.json"),
-    JSON.stringify({ name: "@metamask/agent-wallet", version: "5.2.0" }),
+    JSON.stringify({ name: "@metamask/agent-wallet", version: "8.0.0" }),
     "utf8",
   );
   writeFileSync(entryPoint, source, "utf8");
   return entryPoint;
 }
 
-function fakeMmSource(executeCountPath, readOnlyProbePath) {
+function fakeMmSource(executeCountPath, readOnlyProbePath, walletMode) {
   const completedOutput = "status: COMPLETED\nintent: standalone mocked swap\n";
+  const initShowOutput = walletMode === "byok"
+    ? "walletMode: byok\ntradingMode: guard\nmnemonicEncrypted: true\n"
+    : "walletMode: server-wallet\ntradingMode: guard\n";
   return `const { appendFileSync } = require("node:fs");\n` +
     `const args = process.argv.slice(2);\n` +
     `const command = args.slice(0, 2).join(" ");\n` +
     `if (args[0] === "--version") {\n` +
-    `  process.stdout.write("@metamask/agent-wallet/5.2.0\\n");\n` +
+    `  process.stdout.write("@metamask/agent-wallet/8.0.0\\n");\n` +
     `} else if (command === "auth status") {\n` +
     `  process.stdout.write("status: AUTHENTICATED\\n");\n` +
     `} else if (command === "init show") {\n` +
-    `  process.stdout.write("walletMode: byok\\ntradingMode: guard\\nmnemonicEncrypted: true\\n");\n` +
+    `  process.stdout.write(${JSON.stringify(initShowOutput)});\n` +
     `} else if (command === "wallet address") {\n` +
     `  process.stdout.write("ok: true\\ndata:\\n  address: 0x" + "a".repeat(40) + "\\n");\n` +
     `} else if (command === "wallet balance" && args.includes("--chain-ids") && !args.includes("--chain")) {\n` +
@@ -515,17 +572,8 @@ function runStandaloneConsent(input) {
   if (result.error) {
     throw result.error;
   }
-  if (result.status === 1) {
-    const failure = parseBoundedPublicFailure(result.stderr || result.stdout);
-    if (
-      failure.code === "AGENT_WALLET_NOT_READY" &&
-      failure.error === "MetaMask Agent Wallet swap execution is disabled until an independently signed full-package manifest is verified."
-    ) {
-      return "c".repeat(43);
-    }
-  }
   if (result.status !== 0) {
-    throw new Error(`standalone consent did not fail closed at the authority boundary: ${result.stderr}`);
+    throw new Error(`standalone consent failed (${String(result.status)}): ${result.stderr}`);
   }
   const output = JSON.parse(result.stdout || "{}");
   if (

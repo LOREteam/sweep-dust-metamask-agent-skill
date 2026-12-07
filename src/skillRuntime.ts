@@ -23,7 +23,11 @@ try {
       }
       : {}),
   });
-  const output = runtimeArgs[0] === "preview"
+  const previewCommand =
+    runtimeArgs[0] === "preview" ||
+    runtimeArgs[0] === "refine" ||
+    runtimeArgs[0] === "inventory";
+  const output = previewCommand
     ? formatWholeBatchPreviewOutput(result)
     : result;
   process.stdout.write(`${JSON.stringify(output, jsonReplacer, 2)}\n`);

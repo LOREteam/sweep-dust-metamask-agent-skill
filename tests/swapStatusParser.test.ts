@@ -69,16 +69,18 @@ data:
 `)).toThrow("one supported status");
   });
 
-  it("parses both txHash and transactionHash fields from Agent Wallet status output", () => {
+  it("parses txHash, transactionHash, and hash fields from Agent Wallet status output", () => {
     const output = `ok: true
 data:
   txHash: 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   transactionHash: 0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  hash: 0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 `;
 
     expect(parseTransactionHashes(output)).toEqual([
       "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
     ]);
   });
 

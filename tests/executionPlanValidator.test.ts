@@ -759,6 +759,98 @@ describe("execution plan validator", () => {
       }), 1_500)
     ).toThrow("Executable step has no positive net value after estimated fees");
   });
+
+  it("classifies batch fee USD cap violations as fee_cap", () => {
+    const plan = sweepPlan({
+      policy: sweepPolicy({
+        maxTotalFeesUsd: "0.10",
+        tokenPermissions: [
+          {
+            chainId: 1,
+            token: tokenA,
+            symbol: "USDC",
+            decimals: 6,
+            maxAmountRaw: 100n,
+            maxUsdValue: "2.10",
+          },
+          {
+            chainId: 1,
+            token: tokenB,
+            symbol: "DAI",
+            decimals: 6,
+            maxAmountRaw: 100n,
+            maxUsdValue: "2.10",
+          },
+        ],
+      }),
+      steps: [
+        swapStep({
+          quote: normalizedQuote({ agentWalletQuoteId: "quote-1", estimatedFeesUsd: "0.06" }),
+        }),
+        swapStep({
+          balance: dustBalance({ token: tokenB, symbol: "DAI" }),
+          quote: normalizedQuote({
+            agentWalletQuoteId: "quote-2",
+            sellToken: tokenB,
+            sellSymbol: "DAI",
+            estimatedFeesUsd: "0.06",
+          }),
+        }),
+      ],
+    });
+
+    expect(() => validateExecutableSweepPlan(plan, 1_500)).toThrow(expect.objectContaining({
+      code: "EXECUTION_FAILED",
+      message: "Executable plan exceeds the policy batch fee USD cap",
+      details: expect.objectContaining({ check: "fee_cap" }),
+    }));
+  });
+
+  it("rejects swapping an ERC-20 destination token onto itself on the destination chain", () => {
+    const plan = sweepPlan({
+      policy: sweepPolicy({
+        destinationChainId: 1,
+        destinationAsset: tokenA,
+        destinationSymbol: "USDC",
+      }),
+      steps: [
+        swapStep({
+          quote: normalizedQuote({
+            buyToken: tokenA,
+            buySymbol: "USDC",
+          }),
+        }),
+      ],
+    });
+
+    expect(() => validateExecutableSweepPlan(plan, 1_500)).toThrow(expect.objectContaining({
+      code: "EXECUTION_FAILED",
+      details: expect.objectContaining({ check: "route" }),
+    }));
+  });
+
+  it("rejects native surplus bridges when destinationAsset is an ERC-20 token", () => {
+    const plan = sweepPlan({
+      policy: sweepPolicy({
+        sourceChainIds: [1, 10],
+        destinationChainId: 10,
+        destinationAsset: tokenB,
+        destinationSymbol: "DAI",
+      }),
+      steps: [
+        nativeRouteStep({
+          type: "native_bridge",
+          sourceChainId: 1,
+          destinationChainId: 10,
+        }),
+      ],
+    });
+
+    expect(() => validateExecutableSweepPlan(plan, 1_500)).toThrow(expect.objectContaining({
+      code: "EXECUTION_FAILED",
+      details: expect.objectContaining({ check: "route" }),
+    }));
+  });
 });
 
 function sweepPlan(overrides: Partial<SweepPlan> = {}): SweepPlan {

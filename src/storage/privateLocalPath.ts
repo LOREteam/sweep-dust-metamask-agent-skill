@@ -182,6 +182,7 @@ const stateRootMarkerContents = "sweep-dust-state-root-v1\n";
 export interface StateRootBoundaryOptions {
   homeDirectory?: string;
   legacyArtifactPaths?: readonly string[];
+  legacyDirectoryPaths?: readonly string[];
   workspaceDirectory?: string;
   platform?: NodeJS.Platform;
 }
@@ -310,11 +311,12 @@ function claimUnmarkedStateRoot(
   const platform = options.platform ?? process.platform;
   const actualNames = readdirSync(stateRoot);
   if (actualNames.length === 0) {
-    completeStateRootClaim(stateRoot, [], platform);
+    completeStateRootClaim(stateRoot, [], [], platform);
     return;
   }
 
   const reviewedPaths = options.legacyArtifactPaths ?? [];
+  const reviewedDirectories = options.legacyDirectoryPaths ?? [];
   const reviewedNames = new Set<string>();
   for (const artifactPath of reviewedPaths) {
     const resolvedArtifactPath = canonicalAbsolutePath(artifactPath);
@@ -322,7 +324,11 @@ function claimUnmarkedStateRoot(
       throw stateRootBoundaryError("Reviewed Sweep Dust legacy artifacts must be direct state root children");
     }
     const artifactName = normalizedPathName(basename(resolvedArtifactPath), platform);
-    if (artifactName === normalizedPathName(stateRootMarkerName, platform) || reviewedNames.has(artifactName)) {
+    if (
+      artifactName === normalizedPathName(stateRootMarkerName, platform) ||
+      artifactName === normalizedPathName("runtime.env", platform) ||
+      reviewedNames.has(artifactName)
+    ) {
       throw stateRootBoundaryError("Reviewed Sweep Dust legacy artifact paths are invalid");
     }
     if (!existsSync(resolvedArtifactPath)) {
@@ -333,6 +339,28 @@ function claimUnmarkedStateRoot(
       throw stateRootBoundaryError("Reviewed Sweep Dust legacy artifacts must be regular files");
     }
     reviewedNames.add(artifactName);
+  }
+  for (const directoryPath of reviewedDirectories) {
+    const resolvedDirectoryPath = canonicalAbsolutePath(directoryPath);
+    if (!pathsEqual(dirname(resolvedDirectoryPath), stateRoot, platform)) {
+      throw stateRootBoundaryError("Reviewed Sweep Dust legacy directories must be direct state root children");
+    }
+    const directoryName = normalizedPathName(basename(resolvedDirectoryPath), platform);
+    if (
+      directoryName === normalizedPathName(stateRootMarkerName, platform) ||
+      directoryName === normalizedPathName("runtime.env", platform) ||
+      reviewedNames.has(directoryName)
+    ) {
+      throw stateRootBoundaryError("Reviewed Sweep Dust legacy directory paths are invalid");
+    }
+    if (!existsSync(resolvedDirectoryPath)) {
+      throw stateRootBoundaryError("Reviewed Sweep Dust legacy directory is missing");
+    }
+    const directory = lstatSync(resolvedDirectoryPath);
+    if (!directory.isDirectory() || directory.isSymbolicLink()) {
+      throw stateRootBoundaryError("Reviewed Sweep Dust legacy directories must be regular directories");
+    }
+    reviewedNames.add(directoryName);
   }
 
   const actualNameSet = new Set(actualNames.map((name) => normalizedPathName(name, platform)));
@@ -346,7 +374,7 @@ function claimUnmarkedStateRoot(
     );
   }
 
-  completeStateRootClaim(stateRoot, reviewedPaths, platform);
+  completeStateRootClaim(stateRoot, reviewedPaths, reviewedDirectories, platform);
 }
 
 function normalizedPathName(name: string, platform: NodeJS.Platform): string {
@@ -356,6 +384,7 @@ function normalizedPathName(name: string, platform: NodeJS.Platform): string {
 function completeStateRootClaim(
   stateRoot: string,
   reviewedArtifactPaths: readonly string[],
+  reviewedDirectoryPaths: readonly string[],
   platform: NodeJS.Platform,
 ): void {
   const markerIdentity = createOwnershipMarker(stateRoot);
@@ -363,6 +392,7 @@ function completeStateRootClaim(
     const expectedNames = new Set([
       normalizedPathName(stateRootMarkerName, platform),
       ...reviewedArtifactPaths.map((path) => normalizedPathName(basename(path), platform)),
+      ...reviewedDirectoryPaths.map((path) => normalizedPathName(basename(path), platform)),
     ]);
     const finalNames = readdirSync(stateRoot).map((name) => normalizedPathName(name, platform));
     if (
@@ -375,6 +405,12 @@ function completeStateRootClaim(
       const artifact = lstatSync(artifactPath);
       if (!artifact.isFile() || artifact.isSymbolicLink()) {
         throw stateRootBoundaryError("Reviewed Sweep Dust legacy artifacts must remain regular files");
+      }
+    }
+    for (const directoryPath of reviewedDirectoryPaths) {
+      const directory = lstatSync(directoryPath);
+      if (!directory.isDirectory() || directory.isSymbolicLink()) {
+        throw stateRootBoundaryError("Reviewed Sweep Dust legacy directories must remain regular directories");
       }
     }
     verifyOwnershipMarker(stateRoot);

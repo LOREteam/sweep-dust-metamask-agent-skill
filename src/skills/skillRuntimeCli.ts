@@ -6,16 +6,22 @@ import {
   existingWalletExecutionMode,
 } from "../agentWallet/byokRuntimeEnv.js";
 import {
-  agentWalletExecutionAuthority,
   agentWalletExecutionAuthorityBlocker,
   agentWalletExecutionAuthorityReasonCode,
   agentWalletExecutionAuthorityRecoveryAction,
   persistedAgentWalletExecutionAuthorityProvenance,
+  type AgentWalletExecutionAuthority,
 } from "../agentWallet/executionAuthority.js";
 import { isAuthenticatedAgentWalletStatus } from "../agentWallet/authStatus.js";
 import type { AgentWalletExecutionCapabilities, AgentWalletHost } from "../agentWallet/gateway.js";
-import { sweepDustByokExecutionReadiness } from "../agentWallet/readiness.js";
+import {
+  existingWalletLocalRiskAcknowledgment,
+  isByokMnemonicEncryptedOnDisk,
+  sweepDustByokExecutionReadiness,
+} from "../agentWallet/readiness.js";
+import { encryptedByokRuntimePassword } from "../agentWallet/runtimeUnlock.js";
 import { parseUniqueToonReadinessFields } from "../agentWallet/toonFields.js";
+import { isReviewedAgentWalletCliVersion } from "../config/agentWalletCliContract.js";
 import { parseCliOptions } from "../config/cliArgs.js";
 import { cliPipelineSettings } from "../config/cliPipelineSettings.js";
 import { previewQuoteBudgetMsFromEnv } from "../config/previewQuoteBudget.js";
@@ -29,8 +35,10 @@ import {
   tokenRegistryGovernanceFindings,
   type LoadedTokenRegistry,
 } from "../config/tokenRegistry.js";
+import { isBoundedUnsignedDecimalString } from "../domain/decimal.js";
 import { SweepDustError } from "../domain/errors.js";
 import type { DustBalance, NativeBalance, NormalizedQuote, SweepPlan, SweepStep } from "../domain/types.js";
+import { compareDecimalStrings } from "../planner/profitability.js";
 import {
   markSweepJobFailedOrUncertain,
   type SweepJob,
@@ -86,6 +94,7 @@ import {
 import {
   assertSkillSweepDustConsentMatchesBinding,
   buildSkillSweepDustPreviewResult,
+  resolveSkillExecutionAuthority,
   skillSweepDustCleanupCostUsd,
   skillSweepDustDescriptor,
 } from "./sweepDustSkill.js";
@@ -108,22 +117,78 @@ export interface SkillRuntimePreviewDependencies {
   onProgress?: SweepPipelineInput["onPreviewProgress"];
   abortSignal?: AbortSignal;
   nowMilliseconds?: () => number;
+  promptByokPassword?: () => Promise<string | undefined>;
 }
 
 const skillPreviewMetadataCache = new ReadOnlyMetadataTtlCache();
 const skillAdaptiveAdmissionPreviewCache = new AdaptiveAdmissionPreviewTtlCache();
+const evmAddressPattern = /^0x[0-9a-fA-F]{40}$/u;
 
 function skillAgentWalletRuntimeEnvironment(env: NodeJS.ProcessEnv): {
+  configuredMode: string;
+  isAutoMode: boolean;
   adapterEnv: NodeJS.ProcessEnv;
   runtimeEnv: NodeJS.ProcessEnv;
 } {
+  const configuredMode = env["SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE"]?.trim();
+  if (!configuredMode) {
+    const adapterEnv = {
+      ...env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: existingWalletExecutionMode,
+    };
+    return {
+      configuredMode: existingWalletExecutionMode,
+      isAutoMode: false,
+      adapterEnv,
+      runtimeEnv: agentWalletRuntimeEnv(adapterEnv, { forceByokProfile: true }),
+    };
+  }
+  if (configuredMode === "auto") {
+    const adapterEnv = {
+      ...env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "auto",
+    };
+    return {
+      configuredMode: "auto",
+      isAutoMode: true,
+      adapterEnv,
+      runtimeEnv: agentWalletRuntimeEnv(adapterEnv),
+    };
+  }
+  if (configuredMode === "guard-mode") {
+    const adapterEnv = {
+      ...env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+    };
+    return {
+      configuredMode: "guard-mode",
+      isAutoMode: false,
+      adapterEnv,
+      runtimeEnv: agentWalletRuntimeEnv(adapterEnv),
+    };
+  }
+  if (configuredMode === existingWalletExecutionMode) {
+    const adapterEnv = {
+      ...env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: existingWalletExecutionMode,
+    };
+    const isSkillBundled = env["SWEEP_DUST_RUNTIME_KIND"]?.trim() === "skill-bundled";
+    return {
+      configuredMode: existingWalletExecutionMode,
+      isAutoMode: false,
+      adapterEnv,
+      runtimeEnv: agentWalletRuntimeEnv(adapterEnv, isSkillBundled ? {} : { forceByokProfile: true }),
+    };
+  }
   const adapterEnv = {
     ...env,
-    SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: existingWalletExecutionMode,
+    SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: configuredMode,
   };
   return {
+    configuredMode,
+    isAutoMode: false,
     adapterEnv,
-    runtimeEnv: agentWalletRuntimeEnv(adapterEnv, { forceByokProfile: true }),
+    runtimeEnv: adapterEnv,
   };
 }
 
@@ -164,9 +229,9 @@ export async function runSkillRuntimeConsent(
   argv: string[],
   dependencies: SkillRuntimePreviewDependencies = {},
 ): Promise<Record<string, unknown>> {
-  assertSkillRuntimeExecutionAuthority();
-  const request = parseConsentArguments(argv);
   const env = dependencies.env ?? process.env;
+  assertSkillRuntimeExecutionAuthority(env);
+  const request = parseConsentArguments(argv);
   const nowUnixSeconds = dependencies.nowUnixSeconds ?? Math.floor(Date.now() / 1_000);
   const tokenRegistry = dependencies.tokenRegistry ?? loadTokenRegistryWithMetadata();
   const sessionStore = dependencies.sessionStore ?? localPreviewSessionStore(env);
@@ -236,59 +301,115 @@ export async function runSkillRuntimePreflight(
   let agentWalletCapabilityReady = false;
   let agentWalletCapabilities: AgentWalletExecutionCapabilities | undefined;
   let activeWalletAddress: string | undefined;
+  let detectedWalletMode: string | undefined;
+  let passwordRequiredForExecute: boolean | undefined;
+  let byokUnlockOnlyBlocker = false;
   let agentWalletReasonCode: string | undefined;
   let agentWalletRecoveryAction: string | undefined;
   if (!offline) {
     let agentWallet: AgentWalletHost | undefined;
-    try {
-      agentWallet = dependencies.agentWallet ?? createConfiguredAgentWalletAdapter({
-        env: runtimeEnvironment.adapterEnv,
-        allowControlledCliExecution: true,
-      });
-      await assertAgentWalletReady(agentWallet, env);
-      agentWalletReady = true;
-    } catch (error) {
-      const failure = skillAgentWalletReadinessFailure(error);
-      agentWalletReasonCode = failure.reasonCode;
-      agentWalletRecoveryAction = failure.recoveryAction;
-    }
-    if (agentWalletReady && agentWallet) {
+    const unsupportedConfiguredMode =
+      runtimeEnvironment.configuredMode !== "auto" &&
+      runtimeEnvironment.configuredMode !== "guard-mode" &&
+      runtimeEnvironment.configuredMode !== existingWalletExecutionMode;
+    if (unsupportedConfiguredMode) {
+      agentWalletReasonCode = "agent_wallet_not_ready";
+      agentWalletRecoveryAction = "set_agent_wallet_guard_mode";
+    } else if (runtimeEnvironment.isAutoMode) {
       try {
-        const [currentActiveWalletAddress, authStatus, initShow] = await Promise.all([
-          agentWallet.walletAddress(),
-          agentWallet.authStatus(),
-          agentWallet.initShow(),
-        ]);
-        activeWalletAddress = currentActiveWalletAddress;
-        const authFields = parseUniqueToonReadinessFields(authStatus, ["authenticated", "status"]);
-        const initFields = parseUniqueToonReadinessFields(initShow, [
-          "walletMode",
-          "tradingMode",
-          "mnemonicEncrypted",
-        ]);
-        const byokAddressReadiness = sweepDustByokExecutionReadiness({
-          authenticated: isAuthenticatedAgentWalletStatus(authFields),
-          walletMode: initFields["walletMode"] ?? "unknown",
-          tradingMode: initFields["tradingMode"] ?? "unknown",
-          mnemonicEncrypted: isTruthyCliField(initFields["mnemonicEncrypted"]),
-          activeAddress: activeWalletAddress,
-          env,
+        agentWallet = dependencies.agentWallet ?? createConfiguredAgentWalletAdapter({
+          env: runtimeEnvironment.adapterEnv,
+          allowControlledCliExecution: true,
         });
-        if (byokAddressReadiness.blockers.some((blocker) => blocker.startsWith("Expected BYOK address"))) {
-          agentWalletReasonCode = "active_byok_address_mismatch";
-          agentWalletRecoveryAction = "select_expected_byok_wallet";
-        } else if (byokAddressReadiness.blockers.some((blocker) => blocker.startsWith("Active Agent Wallet address"))) {
+        const autoMode = await resolveAutoSkillWalletMode(agentWallet, env);
+        detectedWalletMode = autoMode.walletMode;
+        passwordRequiredForExecute = autoMode.passwordRequiredForExecute;
+        if (autoMode.ok) {
+          agentWalletReady = true;
+          agentWalletActive = true;
+          activeWalletAddress = autoMode.activeAddress;
+        } else {
+          agentWalletReasonCode = autoMode.reasonCode;
+          agentWalletRecoveryAction = autoMode.recoveryAction;
+        }
+      } catch (error) {
+        const failure = skillAgentWalletReadinessFailure(error);
+        agentWalletReasonCode = failure.reasonCode;
+        agentWalletRecoveryAction = failure.recoveryAction;
+      }
+    } else {
+      try {
+        agentWallet = dependencies.agentWallet ?? createConfiguredAgentWalletAdapter({
+          env: runtimeEnvironment.adapterEnv,
+          allowControlledCliExecution: true,
+        });
+        await assertAgentWalletReady(agentWallet, env);
+        agentWalletReady = true;
+      } catch (error) {
+        byokUnlockOnlyBlocker = isByokUnlockOnlyError(error);
+        const failure = skillAgentWalletReadinessFailure(error);
+        agentWalletReasonCode = failure.reasonCode;
+        agentWalletRecoveryAction = failure.recoveryAction;
+      }
+      if (agentWalletReady && agentWallet) {
+        try {
+          const [currentActiveWalletAddress, authStatus, initShow] = await Promise.all([
+            agentWallet.walletAddress(),
+            agentWallet.authStatus(),
+            agentWallet.initShow(),
+          ]);
+          activeWalletAddress = currentActiveWalletAddress;
+          const authFields = parseUniqueToonReadinessFields(authStatus, ["authenticated", "status"]);
+          const initFields = parseUniqueToonReadinessFields(initShow, [
+            "walletMode",
+            "tradingMode",
+            "mnemonicEncrypted",
+          ]);
+          detectedWalletMode = initFields["walletMode"]?.trim() ?? (
+            runtimeEnvironment.configuredMode === "guard-mode" ? "server-wallet" : "byok"
+          );
+          if (runtimeEnvironment.configuredMode === "guard-mode") {
+            passwordRequiredForExecute = false;
+            if (
+              !isAuthenticatedAgentWalletStatus(authFields) ||
+              (detectedWalletMode.toLowerCase() !== "server-wallet" && detectedWalletMode.toLowerCase() !== "server") ||
+              (initFields["tradingMode"]?.trim().toLowerCase() ?? "") !== "guard"
+            ) {
+              agentWalletReasonCode = "agent_wallet_guard_mode_required";
+              agentWalletRecoveryAction = "set_agent_wallet_guard_mode";
+            } else if (!evmAddressPattern.test(activeWalletAddress)) {
+              agentWalletReasonCode = "active_agent_wallet_unavailable";
+              agentWalletRecoveryAction = "select_or_create_agent_wallet";
+            } else {
+              agentWalletActive = true;
+            }
+          } else {
+            passwordRequiredForExecute = true;
+            const byokAddressReadiness = sweepDustByokExecutionReadiness({
+              authenticated: isAuthenticatedAgentWalletStatus(authFields),
+              walletMode: initFields["walletMode"] ?? "unknown",
+              tradingMode: initFields["tradingMode"] ?? "unknown",
+              mnemonicEncrypted: initFields["mnemonicEncrypted"],
+              activeAddress: activeWalletAddress,
+              env,
+            });
+            if (byokAddressReadiness.blockers.some((blocker) => blocker.startsWith("Expected BYOK address"))) {
+              agentWalletReasonCode = "active_byok_address_mismatch";
+              agentWalletRecoveryAction = "select_expected_byok_wallet";
+            } else if (byokAddressReadiness.blockers.some((blocker) => blocker.startsWith("Active Agent Wallet address"))) {
+              agentWalletReasonCode = "active_agent_wallet_unavailable";
+              agentWalletRecoveryAction = "select_or_create_agent_wallet";
+            } else if (byokAddressReadiness.blockers.length > 0) {
+              agentWalletReasonCode = "agent_wallet_not_ready";
+              agentWalletRecoveryAction = "refresh_agent_wallet_session";
+            } else {
+              agentWalletActive = true;
+            }
+          }
+        } catch {
           agentWalletReasonCode = "active_agent_wallet_unavailable";
           agentWalletRecoveryAction = "select_or_create_agent_wallet";
-        } else if (byokAddressReadiness.blockers.length > 0) {
-          agentWalletReasonCode = "agent_wallet_not_ready";
-          agentWalletRecoveryAction = "refresh_agent_wallet_session";
-        } else {
-          agentWalletActive = true;
         }
-      } catch {
-        agentWalletReasonCode = "active_agent_wallet_unavailable";
-        agentWalletRecoveryAction = "select_or_create_agent_wallet";
       }
     }
     if (agentWalletReady && agentWalletActive && agentWallet) {
@@ -299,6 +420,12 @@ export async function runSkillRuntimePreflight(
         try {
           if (agentWallet.executionCapabilities) {
             agentWalletCapabilities = await agentWallet.executionCapabilities();
+            if (
+              agentWalletCapabilities.cliVersion !== undefined &&
+              !isReviewedAgentWalletCliVersion(agentWalletCapabilities.cliVersion)
+            ) {
+              throw new SweepDustError("Unsupported Agent Wallet CLI version", "AGENT_WALLET_NOT_READY");
+            }
           } else {
             await agentWallet.assertExecutionCapability();
           }
@@ -313,7 +440,7 @@ export async function runSkillRuntimePreflight(
 
   const registryReady = governed && tokenRegistry.metadata.signature.verified;
   const previewReady = nodeSupported && localStateConfigured && registryReady;
-  const executionAuthority = agentWalletExecutionAuthority();
+  const executionAuthority = resolveSkillExecutionAuthority(env);
   if (
     !offline &&
     agentWalletReady &&
@@ -330,7 +457,8 @@ export async function runSkillRuntimePreflight(
     agentWalletReady &&
     agentWalletActive &&
     agentWalletCapabilityReady &&
-    executionAuthority.verified;
+    executionAuthority.verified &&
+    (runtimeEnvironment.isAutoMode || !byokUnlockOnlyBlocker);
   return {
     skill: skillSweepDustDescriptor(),
     mode: "preflight",
@@ -355,7 +483,7 @@ export async function runSkillRuntimePreflight(
       agentWallet: {
         status: offline
           ? "not_checked"
-          : agentWalletReady && agentWalletActive && agentWalletCapabilityReady && executionAuthority.verified
+          : executeReady
             ? "pass"
             : "block",
         activeWallet: offline ? "not_checked" : agentWalletActive,
@@ -364,6 +492,8 @@ export async function runSkillRuntimePreflight(
           : agentWalletCapabilityReady && executionAuthority.verified
             ? "pass"
             : "block",
+        ...(detectedWalletMode !== undefined ? { walletMode: detectedWalletMode } : {}),
+        ...(passwordRequiredForExecute !== undefined ? { passwordRequiredForExecute } : {}),
         capabilitySummary: skillAgentWalletCapabilitySummary(agentWalletCapabilities, agentWalletCapabilityReady),
         ...(agentWalletReasonCode ? { reasonCode: agentWalletReasonCode } : {}),
         ...(agentWalletRecoveryAction ? { recoveryAction: agentWalletRecoveryAction } : {}),
@@ -434,6 +564,7 @@ function skillAgentWalletCapabilitySummary(
   capabilityReady: boolean,
 ) {
   return {
+    reviewedCliVersion: capabilities?.cliVersion ?? null,
     reviewedCliMajor: capabilities?.cliMajor ?? null,
     quoteHandlesReady: capabilities ? capabilities.quoteIdExecute === true : capabilityReady,
     statusPollingReady: capabilities
@@ -445,6 +576,178 @@ function skillAgentWalletCapabilitySummary(
       ? capabilities.smarterSwapRouting || capabilities.gaslessSwap || capabilities.atomicMultiTokenBatch
       : false,
   };
+}
+
+type AutoSkillWalletResolution =
+  | {
+    ok: true;
+    resolvedExecutionMode: "guard-mode" | "existing-wallet-local-bounded";
+    walletMode: string;
+    passwordRequiredForExecute: boolean;
+    activeAddress: string;
+  }
+  | {
+    ok: false;
+    walletMode: string;
+    passwordRequiredForExecute: boolean;
+    reasonCode: string;
+    recoveryAction: string;
+    blockers: string[];
+  };
+
+async function resolveAutoSkillWalletMode(
+  agentWallet: AgentWalletHost,
+  env: NodeJS.ProcessEnv,
+): Promise<AutoSkillWalletResolution> {
+  const [authStatus, initShow] = await Promise.all([
+    agentWallet.authStatus(),
+    agentWallet.initShow(),
+  ]);
+  const authFields = parseUniqueToonReadinessFields(authStatus, ["authenticated", "status"]);
+  const initFields = parseUniqueToonReadinessFields(initShow, [
+    "walletMode",
+    "tradingMode",
+    "mnemonicEncrypted",
+  ]);
+  const authenticated = isAuthenticatedAgentWalletStatus(authFields);
+  const walletMode = initFields["walletMode"]?.trim() ?? "unknown";
+  const normalizedWalletMode = walletMode.toLowerCase();
+  const normalizedTradingMode = (initFields["tradingMode"]?.trim() ?? "unknown").toLowerCase();
+  const isByok = normalizedWalletMode === "byok";
+
+  if (!authenticated) {
+    return {
+      ok: false,
+      walletMode,
+      passwordRequiredForExecute: isByok,
+      reasonCode: "agent_wallet_not_authenticated",
+      recoveryAction: "login_agent_wallet",
+      blockers: ["Agent Wallet is not authenticated"],
+    };
+  }
+  if (normalizedWalletMode === "server-wallet" || normalizedWalletMode === "server") {
+    if (normalizedTradingMode !== "guard") {
+      return {
+        ok: false,
+        walletMode,
+        passwordRequiredForExecute: false,
+        reasonCode: "agent_wallet_guard_mode_required",
+        recoveryAction: "set_agent_wallet_guard_mode",
+        blockers: ["Trading mode must be guard"],
+      };
+    }
+    const activeAddress = await agentWallet.walletAddress();
+    if (!evmAddressPattern.test(activeAddress)) {
+      return {
+        ok: false,
+        walletMode,
+        passwordRequiredForExecute: false,
+        reasonCode: "active_agent_wallet_unavailable",
+        recoveryAction: "select_or_create_agent_wallet",
+        blockers: ["Active Agent Wallet address must be a valid 0x-prefixed 40-hex address."],
+      };
+    }
+    return {
+      ok: true,
+      resolvedExecutionMode: "guard-mode",
+      walletMode,
+      passwordRequiredForExecute: false,
+      activeAddress,
+    };
+  }
+  if (isByok) {
+    if (normalizedTradingMode === "beast") {
+      return {
+        ok: false,
+        walletMode,
+        passwordRequiredForExecute: true,
+        reasonCode: "agent_wallet_guard_mode_required",
+        recoveryAction: "set_agent_wallet_guard_mode",
+        blockers: ["Trading mode beast is not allowed"],
+      };
+    }
+    const mnemonicEncrypted = initFields["mnemonicEncrypted"] === undefined
+      ? isByokMnemonicEncryptedOnDisk(env, { useActiveProfile: true })
+      : isTruthyCliField(initFields["mnemonicEncrypted"]);
+    if (!mnemonicEncrypted) {
+      return {
+        ok: false,
+        walletMode,
+        passwordRequiredForExecute: true,
+        reasonCode: "agent_wallet_not_ready",
+        recoveryAction: "refresh_agent_wallet_session",
+        blockers: ["Sweep Dust execution requires an encrypted BYOK mnemonic"],
+      };
+    }
+    const activeAddress = await agentWallet.walletAddress();
+    const byokAddressReadiness = sweepDustByokExecutionReadiness({
+      authenticated: true,
+      walletMode: initFields["walletMode"] ?? "byok",
+      tradingMode: initFields["tradingMode"] ?? "",
+      mnemonicEncrypted: true,
+      activeAddress,
+      env: {
+        ...env,
+        MM_PASSWORD: encryptedByokRuntimePassword(env) ?? "preflight-unlock-placeholder",
+        SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT: existingWalletLocalRiskAcknowledgment,
+      },
+    });
+    if (byokAddressReadiness.blockers.some((blocker) => blocker.startsWith("Expected BYOK address"))) {
+      return {
+        ok: false,
+        walletMode,
+        passwordRequiredForExecute: true,
+        reasonCode: "active_byok_address_mismatch",
+        recoveryAction: "select_expected_byok_wallet",
+        blockers: byokAddressReadiness.blockers,
+      };
+    }
+    if (byokAddressReadiness.blockers.some((blocker) => blocker.startsWith("Active Agent Wallet address"))) {
+      return {
+        ok: false,
+        walletMode,
+        passwordRequiredForExecute: true,
+        reasonCode: "active_agent_wallet_unavailable",
+        recoveryAction: "select_or_create_agent_wallet",
+        blockers: byokAddressReadiness.blockers,
+      };
+    }
+    if (byokAddressReadiness.blockers.length > 0) {
+      return {
+        ok: false,
+        walletMode,
+        passwordRequiredForExecute: true,
+        reasonCode: "agent_wallet_not_ready",
+        recoveryAction: "refresh_agent_wallet_session",
+        blockers: byokAddressReadiness.blockers,
+      };
+    }
+    return {
+      ok: true,
+      resolvedExecutionMode: "existing-wallet-local-bounded",
+      walletMode,
+      passwordRequiredForExecute: true,
+      activeAddress,
+    };
+  }
+  return {
+    ok: false,
+    walletMode,
+    passwordRequiredForExecute: false,
+    reasonCode: "agent_wallet_not_ready",
+    recoveryAction: "initialize_agent_wallet_guard_mode",
+    blockers: ["Wallet mode must be server-wallet or encrypted byok"],
+  };
+}
+
+function isByokUnlockOnlyError(error: unknown): boolean {
+  if (!(error instanceof SweepDustError) || error.code !== "AGENT_WALLET_NOT_READY") {
+    return false;
+  }
+  const blockers = Array.isArray(error.details["blockers"])
+    ? error.details["blockers"].filter((value): value is string => typeof value === "string")
+    : [];
+  return blockers.length === 1 && blockers[0] === "Encrypted BYOK runtime unlock is required for execution";
 }
 
 export async function runSkillRuntimeRefine(
@@ -499,7 +802,7 @@ export async function runSkillRuntimeRefine(
     });
   }
   const requestedAssets = request.selectionIds.map((selectionId) => selectionById.get(selectionId)!);
-  const nextSettings: SweepPipelineSettings = request.mode === "exclude"
+  const baseNextSettings: SweepPipelineSettings = request.mode === "exclude"
     ? {
       ...reviewed.settings,
       ignoreTokens: mergeTokenFilters(reviewed.settings.ignoreTokens ?? [], requestedAssets),
@@ -508,6 +811,9 @@ export async function runSkillRuntimeRefine(
       ...reviewed.settings,
       includeTokens: requestedAssets.map(({ chainId, token }) => ({ chainId, token })),
     };
+  const nextSettings: SweepPipelineSettings = request.maxTotalFeesUsd !== undefined
+    ? { ...baseNextSettings, maxTotalFeesUsd: request.maxTotalFeesUsd }
+    : baseNextSettings;
 
   const refinementArguments = settingsToPreviewArguments(nextSettings, {
     includeNativeGasReserveUsd: reviewed.autoNativeGasReserveUsd !== true,
@@ -638,6 +944,15 @@ export async function runSkillRuntimePreview(
     ...(dependencies.onProgress ? { onPreviewProgress: dependencies.onProgress } : {}),
   });
 
+  if (settings.sweepMode === "single-destination" && result.plan.policy.sweepMode !== "per-chain-native") {
+    settings = {
+      ...settings,
+      ...(settings.destinationSymbol === undefined ? { destinationSymbol: result.plan.policy.destinationSymbol } : {}),
+      ...(settings.destinationToken === undefined
+        ? { destinationToken: result.plan.policy.destinationAsset }
+        : {}),
+    };
+  }
   const secret = effectiveEnv["SWEEP_DUST_PREVIEW_INTENT_SECRET"]?.trim();
   if (!secret) {
     throw new SweepDustError("Bundled skill Preview secret is not configured", "INVARIANT_FAILED");
@@ -680,7 +995,7 @@ export async function runSkillRuntimePreview(
     secret,
   );
   const response: Record<string, unknown> = {
-    ...buildSkillSweepDustPreviewResult({ result, settings, previewIntent, publicPreviewIntentToken }),
+    ...buildSkillSweepDustPreviewResult({ result, settings, previewIntent, env, publicPreviewIntentToken }),
     assets: publicRuntimeAssetSelection(
       assetSelection,
       result.balances,
@@ -963,12 +1278,12 @@ function publicAssetExecutionRoute(step: SweepStep, policyDestinationChainId?: n
     },
     expectedReceive: {
       symbol: step.quote.buySymbol,
-      amount: formatEvmNativeAmount(step.quote.valueRaw),
+      amount: formatAssetReceiveAmount(step.quote.valueRaw, step.quote),
       stage: sourceNativeConsolidation ? "source_chain_before_shared_bridge" : "final_destination",
     },
     minimumReceive: {
       symbol: step.quote.buySymbol,
-      amount: formatEvmNativeAmount(step.quote.minBuyAmountRaw),
+      amount: formatAssetReceiveAmount(step.quote.minBuyAmountRaw, step.quote),
       stage: sourceNativeConsolidation ? "source_chain_before_shared_bridge" : "final_destination",
     },
     estimatedFeeUsd: step.quote.estimatedFeesUsd,
@@ -986,10 +1301,28 @@ function skillJobDestinationBinding(plan: SweepPlan): { destinationChainId?: num
   return {};
 }
 
-function formatEvmNativeAmount(valueRaw: bigint): string {
-  const scale = 10n ** 18n;
+function formatAssetReceiveAmount(valueRaw: bigint, quote: NormalizedQuote): string {
+  const decimals = quote.buyToken === "native"
+    ? (quote.buyDecimals ?? 18)
+    : quote.buyDecimals;
+  if (
+    decimals === undefined ||
+    !Number.isSafeInteger(decimals) ||
+    decimals < 0 ||
+    decimals > 36
+  ) {
+    throw new SweepDustError(
+      "ERC-20 destination quote is missing valid buyDecimals",
+      "INVARIANT_FAILED",
+      { field: "buyDecimals" },
+    );
+  }
+  if (decimals === 0) {
+    return valueRaw.toString();
+  }
+  const scale = 10n ** BigInt(decimals);
   const whole = valueRaw / scale;
-  const fraction = (valueRaw % scale).toString().padStart(18, "0").replace(/0+$/u, "");
+  const fraction = (valueRaw % scale).toString().padStart(decimals, "0").replace(/0+$/u, "");
   return fraction.length > 0 ? `${whole}.${fraction}` : whole.toString();
 }
 
@@ -1091,7 +1424,18 @@ export async function runSkillRuntimeExecute(
   const runtimeEnvironment = skillAgentWalletRuntimeEnvironment(dependencies.env ?? process.env);
   const env = runtimeEnvironment.runtimeEnv;
   const request = parseExecuteArguments(argv);
-  assertSkillRuntimeExecutionAuthority();
+  const executionAuthority = assertSkillRuntimeExecutionAuthority(env);
+  if (
+    !runtimeEnvironment.isAutoMode &&
+    runtimeEnvironment.configuredMode !== "guard-mode" &&
+    runtimeEnvironment.configuredMode !== existingWalletExecutionMode
+  ) {
+    throw new SweepDustError("Unsupported Agent Wallet execution mode", "AGENT_WALLET_NOT_READY", {
+      executionBoundary: runtimeEnvironment.configuredMode,
+      reasonCode: "agent_wallet_not_ready",
+      recoveryAction: "set_agent_wallet_guard_mode",
+    });
+  }
   const nowUnixSeconds = dependencies.nowUnixSeconds ?? Math.floor(Date.now() / 1_000);
   const paths = persistentStorePaths(env);
   if ((dependencies.jobStore === undefined) !== (dependencies.statusStore === undefined)) {
@@ -1167,26 +1511,92 @@ export async function runSkillRuntimeExecute(
     assertSignedTokenRegistryForExecute(tokenRegistry.metadata, env);
     assertTokenRegistryGovernanceForExecute(tokenRegistry.tokens, env);
 
+    let executionEnv = env;
+    let adapterExecutionEnv = runtimeEnvironment.adapterEnv;
+    if (runtimeEnvironment.isAutoMode) {
+      const readOnlyAgentWallet = dependencies.agentWallet ?? createConfiguredAgentWalletAdapter({
+        env: runtimeEnvironment.adapterEnv,
+        allowControlledCliExecution: false,
+      });
+      const autoMode = await resolveAutoSkillWalletMode(readOnlyAgentWallet, env);
+      if (!autoMode.ok) {
+        throw new SweepDustError(
+          autoMode.blockers[0] ?? "MetaMask Agent Wallet is not ready for automated execution",
+          "AGENT_WALLET_NOT_READY",
+          {
+            walletMode: autoMode.walletMode,
+            executionBoundary: "auto",
+            reasonCode: autoMode.reasonCode,
+            recoveryAction: autoMode.recoveryAction,
+            blockers: autoMode.blockers,
+          },
+        );
+      }
+      if (autoMode.resolvedExecutionMode === "guard-mode") {
+        executionEnv = {
+          ...env,
+          SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        };
+        adapterExecutionEnv = {
+          ...runtimeEnvironment.adapterEnv,
+          SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        };
+      } else {
+        let unlockPassword = encryptedByokRuntimePassword(env);
+        if (!unlockPassword) {
+          const prompt = dependencies.promptByokPassword ?? promptHiddenByokPasswordFromTty;
+          const entered = await prompt();
+          if (typeof entered === "string" && entered.trim().length > 0) {
+            unlockPassword = entered;
+          }
+        }
+        if (!unlockPassword) {
+          throw new SweepDustError(
+            "Encrypted BYOK execution requires local runtime unlock. Run this execute command directly in your terminal to unlock locally.",
+            "AGENT_WALLET_NOT_READY",
+            {
+              check: "byok_runtime_unlock_required",
+              walletMode: autoMode.walletMode,
+              passwordRequiredForExecute: true,
+              recoveryAction: "run_execute_in_interactive_terminal",
+            },
+          );
+        }
+        executionEnv = {
+          ...env,
+          SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: existingWalletExecutionMode,
+          SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT: existingWalletLocalRiskAcknowledgment,
+          MM_PASSWORD: unlockPassword,
+        };
+        adapterExecutionEnv = {
+          ...runtimeEnvironment.adapterEnv,
+          SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: existingWalletExecutionMode,
+          SWEEP_DUST_EXISTING_WALLET_LOCAL_EXECUTE_CONSENT: existingWalletLocalRiskAcknowledgment,
+          MM_PASSWORD: unlockPassword,
+        };
+      }
+    }
+
     const agentWallet = dependencies.agentWallet ?? createConfiguredAgentWalletAdapter({
-      env: runtimeEnvironment.adapterEnv,
+      env: adapterExecutionEnv,
       allowControlledCliExecution: true,
     });
-    await assertAgentWalletReady(agentWallet, env);
+    await assertAgentWalletReady(agentWallet, executionEnv);
     await resolveUserAccount({
       allowDemoAccount: false,
       agentWallet,
-      env,
+      env: executionEnv,
     });
     const scanner = dependencies.scanner ?? createLiveBalanceScanner({
       agentWallet,
       tokenRegistry: tokenRegistry.tokens,
-      env,
+      env: executionEnv,
     });
     statusStore = dependencies.statusStore ?? createPersistentStatusStore(paths, env);
     closeStatusStore = dependencies.statusStore === undefined;
 
     const sweepId = `sweep-${randomUUID()}`;
-    const executionAuthorityProvenance = persistedAgentWalletExecutionAuthorityProvenance();
+    const executionAuthorityProvenance = persistedAgentWalletExecutionAuthorityProvenance(executionAuthority);
     const reservation = jobStore.reserveExecution({
       sweepId,
       mode: "execute",
@@ -1239,7 +1649,7 @@ export async function runSkillRuntimeExecute(
         statusStore: executionLease.bindStatusStore(statusStore),
         jobStore: executionLease.jobStore,
         sweepId,
-        env,
+        env: executionEnv,
       });
       const job = result.job ?? executionLease.jobStore.get(sweepId);
       if (!job) {
@@ -1269,10 +1679,12 @@ export async function runSkillRuntimeExecute(
   }
 }
 
-function assertSkillRuntimeExecutionAuthority(): void {
-  const authority = agentWalletExecutionAuthority();
+function assertSkillRuntimeExecutionAuthority(
+  env?: NodeJS.ProcessEnv,
+): AgentWalletExecutionAuthority {
+  const authority = resolveSkillExecutionAuthority(env);
   if (authority.verified) {
-    return;
+    return authority;
   }
   throw new SweepDustError(
     authority.blocker ?? agentWalletExecutionAuthorityBlocker,
@@ -1283,6 +1695,56 @@ function assertSkillRuntimeExecutionAuthority(): void {
       recoveryAction: authority.recoveryAction ?? agentWalletExecutionAuthorityRecoveryAction,
     },
   );
+}
+
+async function promptHiddenByokPasswordFromTty(): Promise<string | undefined> {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) {
+    return undefined;
+  }
+  const stdin = process.stdin;
+  const stderr = process.stderr;
+  const wasRaw = typeof stdin.isRaw === "boolean" ? stdin.isRaw : false;
+  stderr.write("Enter MetaMask Agent Wallet local unlock passphrase: ");
+  return new Promise<string | undefined>((resolvePromise) => {
+    let buffer = "";
+    const cleanup = () => {
+      stdin.removeListener("data", onData);
+      if (typeof stdin.setRawMode === "function") {
+        stdin.setRawMode(wasRaw);
+      }
+      stdin.pause();
+    };
+    const finish = (value: string | undefined) => {
+      cleanup();
+      stderr.write("\n");
+      resolvePromise(value);
+    };
+    const onData = (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      for (const character of text) {
+        if (character === "\r" || character === "\n") {
+          finish(buffer);
+          return;
+        }
+        if (character === "\u0003" || character === "\u0004") {
+          finish(undefined);
+          return;
+        }
+        if (character === "\u007f" || character === "\b") {
+          buffer = buffer.slice(0, -1);
+          continue;
+        }
+        if (character.charCodeAt(0) >= 32) {
+          buffer += character;
+        }
+      }
+    };
+    if (typeof stdin.setRawMode === "function") {
+      stdin.setRawMode(true);
+    }
+    stdin.resume();
+    stdin.on("data", onData);
+  });
 }
 
 export async function runSkillRuntimeStatus(
@@ -1372,11 +1834,13 @@ const previewValueArguments = new Set([
   "--sweep-mode",
   "--source-chains",
   "--destination-chain",
+  "--destination-token",
   "--destination-symbol",
   "--min-dust-usd",
   "--max-dust-usd",
   "--min-net-usd",
   "--max-fee-per-operation-usd",
+  "--max-total-fees-usd",
   "--allow-uneconomic-swaps",
   "--native-gas-reserve-usd",
   "--native-min-bridge-usd",
@@ -1384,7 +1848,6 @@ const previewValueArguments = new Set([
   "--native-sweep-percent",
   "--max-slippage-percent",
   "--quote-strategy",
-  "--max-executable-quote-delta-bps",
   "--risk-mode",
 ]);
 
@@ -1509,44 +1972,85 @@ function parseRefineArguments(argv: string[]): {
   mode: "include" | "exclude";
   selectionIds: string[];
   allowExternalTokenRiskLookup: boolean;
+  maxTotalFeesUsd?: string;
 } {
-  const externalLookupFlag = "--allow-external-token-risk-lookup";
-  const externalLookupFlagCount = argv.filter((argument) => argument === externalLookupFlag).length;
-  if (externalLookupFlagCount > 1) {
-    throw new SweepDustError("Duplicate bundled skill refine argument", "INVARIANT_FAILED", { field: externalLookupFlag });
-  }
-  const filteredArgv = argv.filter((argument) => argument !== externalLookupFlag);
-  const allowed = new Set(["--preview-intent-token", "--include-selection-ids", "--exclude-selection-ids"]);
-  for (let index = 0; index < filteredArgv.length; index += 2) {
-    const flag = filteredArgv[index];
-    if (!flag || !allowed.has(flag) || !filteredArgv[index + 1] || filteredArgv[index + 1]!.startsWith("--")) {
+  const booleanFlags = new Set(["--allow-external-token-risk-lookup", "--progress-jsonl"]);
+  const valueFlags = new Set([
+    "--preview-intent-token",
+    "--include-selection-ids",
+    "--exclude-selection-ids",
+    "--max-total-fees-usd",
+  ]);
+  const seen = new Set<string>();
+  const values = new Map<string, string>();
+  for (let index = 0; index < argv.length;) {
+    const flag = argv[index];
+    if (!flag || (!booleanFlags.has(flag) && !valueFlags.has(flag))) {
       throw new SweepDustError("Unknown bundled skill refine argument", "INVARIANT_FAILED", {
         argumentIndex: index,
       });
     }
+    if (seen.has(flag)) {
+      throw new SweepDustError("Duplicate bundled skill refine argument", "INVARIANT_FAILED", { field: flag });
+    }
+    seen.add(flag);
+    if (booleanFlags.has(flag)) {
+      index += 1;
+      continue;
+    }
+    const value = argv[index + 1];
+    if (!value || value.startsWith("--")) {
+      throw new SweepDustError("Unknown bundled skill refine argument", "INVARIANT_FAILED", {
+        argumentIndex: index,
+      });
+    }
+    values.set(flag, value);
+    index += 2;
   }
-  const hasInclude = filteredArgv.includes("--include-selection-ids");
-  const hasExclude = filteredArgv.includes("--exclude-selection-ids");
+
+  const hasInclude = values.has("--include-selection-ids");
+  const hasExclude = values.has("--exclude-selection-ids");
   if (hasInclude && hasExclude) {
     throw new SweepDustError("Refine requires exactly one selection mode", "INVARIANT_FAILED", {
       fields: ["includeSelectionIds", "excludeSelectionIds"],
     });
   }
-  const previewIntentToken = optionalSingleArgument(filteredArgv, "--preview-intent-token", /^[A-Za-z0-9_.-]{32,4096}$/u);
+  const previewIntentToken = values.get("--preview-intent-token");
+  if (previewIntentToken !== undefined && !/^[A-Za-z0-9_.-]{32,4096}$/u.test(previewIntentToken)) {
+    throw new SweepDustError("Bundled skill command argument is invalid", "INVARIANT_FAILED", {
+      field: "--preview-intent-token",
+    });
+  }
+  const maxTotalFeesUsd = values.get("--max-total-fees-usd");
+  if (maxTotalFeesUsd !== undefined) {
+    if (!isBoundedUnsignedDecimalString(maxTotalFeesUsd)) {
+      throw new SweepDustError("Invalid decimal CLI argument", "INVARIANT_FAILED", {
+        flag: "--max-total-fees-usd",
+        value: maxTotalFeesUsd,
+      });
+    }
+    if (compareDecimalStrings(maxTotalFeesUsd, "100") > 0) {
+      throw new SweepDustError("Decimal CLI argument exceeds safety ceiling", "INVARIANT_FAILED", {
+        flag: "--max-total-fees-usd",
+        max: "100",
+      });
+    }
+  }
+  const allowExternalTokenRiskLookup = seen.has("--allow-external-token-risk-lookup");
   if (!hasInclude && !hasExclude) {
     return {
       ...(previewIntentToken ? { previewIntentToken } : {}),
       mode: "exclude",
       selectionIds: [],
-      allowExternalTokenRiskLookup: externalLookupFlagCount === 1,
+      allowExternalTokenRiskLookup,
+      ...(maxTotalFeesUsd !== undefined ? { maxTotalFeesUsd } : {}),
     };
   }
   const flag = hasInclude ? "--include-selection-ids" : "--exclude-selection-ids";
-  const rawSelectionIds = requiredSingleArgument(
-    filteredArgv,
-    flag,
-    /^asset_[A-Za-z0-9_-]{16,64}(?:,asset_[A-Za-z0-9_-]{16,64}){0,499}$/u,
-  );
+  const rawSelectionIds = values.get(flag) ?? "";
+  if (!/^asset_[A-Za-z0-9_-]{16,64}(?:,asset_[A-Za-z0-9_-]{16,64}){0,499}$/u.test(rawSelectionIds)) {
+    throw new SweepDustError("Bundled skill command argument is invalid", "INVARIANT_FAILED", { field: flag });
+  }
   const selectionIds = rawSelectionIds.split(",");
   if (new Set(selectionIds).size !== selectionIds.length) {
     throw new SweepDustError("Refine selection contains duplicate asset ids", "INVARIANT_FAILED", { field: flag });
@@ -1555,7 +2059,8 @@ function parseRefineArguments(argv: string[]): {
     ...(previewIntentToken ? { previewIntentToken } : {}),
     mode: hasInclude ? "include" : "exclude",
     selectionIds,
-    allowExternalTokenRiskLookup: externalLookupFlagCount === 1,
+    allowExternalTokenRiskLookup,
+    ...(maxTotalFeesUsd !== undefined ? { maxTotalFeesUsd } : {}),
   };
 }
 
@@ -1608,12 +2113,20 @@ function settingsToPreviewArguments(
     "--quote-strategy", settings.quoteStrategy?.length ? settings.quoteStrategy.join(",") : "provider-default",
     "--risk-mode", settings.riskMode ?? "safe-only",
   ];
+  if (settings.maxTotalFeesUsd !== undefined) {
+    arguments_.push("--max-total-fees-usd", settings.maxTotalFeesUsd);
+  }
   if (sweepMode === "single-destination") {
-    if (settings.destinationChainId === undefined || settings.destinationSymbol === undefined) {
+    if (settings.destinationChainId === undefined || (settings.destinationToken === undefined && settings.destinationSymbol === undefined)) {
       throw new SweepDustError("single-destination Preview requires destination settings", "INVARIANT_FAILED");
     }
     arguments_.push("--destination-chain", String(settings.destinationChainId));
-    arguments_.push("--destination-symbol", settings.destinationSymbol);
+    if (settings.destinationToken !== undefined) {
+      arguments_.push("--destination-token", settings.destinationToken);
+    }
+    if (settings.destinationSymbol !== undefined) {
+      arguments_.push("--destination-symbol", settings.destinationSymbol);
+    }
   }
   if (options.includeNativeGasReserveUsd !== false) {
     arguments_.push("--native-gas-reserve-usd", settings.nativeGasReserveUsd ?? "0.50");
@@ -1777,21 +2290,6 @@ function requiredSingleArgument(argv: string[], flag: string, pattern: RegExp): 
   const indexes = argv.flatMap((argument, index) => argument === flag ? [index] : []);
   if (indexes.length !== 1) {
     throw new SweepDustError("Bundled skill command requires one bounded argument", "INVARIANT_FAILED", { field: flag });
-  }
-  const value = argv[indexes[0]! + 1];
-  if (!value || value.startsWith("--") || !pattern.test(value)) {
-    throw new SweepDustError("Bundled skill command argument is invalid", "INVARIANT_FAILED", { field: flag });
-  }
-  return value;
-}
-
-function optionalSingleArgument(argv: string[], flag: string, pattern: RegExp): string | undefined {
-  const indexes = argv.flatMap((argument, index) => argument === flag ? [index] : []);
-  if (indexes.length === 0) {
-    return undefined;
-  }
-  if (indexes.length > 1) {
-    throw new SweepDustError("Bundled skill command requires at most one bounded argument", "INVARIANT_FAILED", { field: flag });
   }
   const value = argv[indexes[0]! + 1];
   if (!value || value.startsWith("--") || !pattern.test(value)) {

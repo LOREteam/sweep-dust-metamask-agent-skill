@@ -94,7 +94,7 @@ describe("runDoctorReport Agent Wallet health", () => {
     expect(JSON.stringify(report)).not.toMatch(/privateDiagnostic|raw-health-secret-legacy/u);
   });
 
-  it("accepts reviewed 5.2.0 when the CLI emits an update warning to stderr", async () => {
+  it("accepts reviewed 8.0.0 when the CLI emits an update warning to stderr", async () => {
     const report = await runDoctorReport({
       env: cliEnv(),
       commandRunner: fakeRunner(
@@ -104,9 +104,9 @@ describe("runDoctorReport Agent Wallet health", () => {
           exitCode: 0,
         },
         {
-          stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+          stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
           stderr: [
-            "Warning: @metamask/agent-wallet update available from 5.2.0 to 5.2.1.",
+            "Warning: @metamask/agent-wallet update available from 8.0.0 to 8.0.1.",
             "Run npm install -g @metamask/agent-wallet to update.",
           ].join("\n"),
           exitCode: 0,
@@ -122,7 +122,7 @@ describe("runDoctorReport Agent Wallet health", () => {
         executionAuthorized: false,
       }),
     }));
-    expect(JSON.stringify(report)).not.toContain("5.2.1");
+    expect(JSON.stringify(report)).not.toContain("8.0.1");
   });
 
   it("accepts only the known Windows post-success shutdown assertion", async () => {
@@ -242,7 +242,7 @@ describe("runDoctorReport Agent Wallet health", () => {
         exitCode: 0,
       },
       {
-        stdout: "@metamask/agent-wallet/6.0.0 win32-x64 node-v24.5.0\n",
+        stdout: "@metamask/agent-wallet/7.0.0 win32-x64 node-v24.5.0\n",
         stderr: "private-version-diagnostic",
         exitCode: 0,
       },
@@ -406,6 +406,82 @@ describe("runDoctorReport Agent Wallet health", () => {
       details: { mode: "native", required: false },
     }));
   });
+
+  it("blocks server-wallet beast trading mode and mismatched BYOK wallet mode via agentWalletExecutionReadiness", async () => {
+    const beastReport = await runDoctorReport({
+      env: cliEnv(),
+      commandRunner: fakeRunner(
+        { stdout: "authenticated: true\n", stderr: "", exitCode: 0 },
+        undefined,
+        { init: { stdout: "walletMode: server-wallet\ntradingMode: beast\n", stderr: "", exitCode: 0 } },
+      ),
+    });
+    expect(beastReport.checks).toContainEqual(expect.objectContaining({
+      id: "agent-wallet-cli-health",
+      status: "block",
+      details: expect.objectContaining({
+        category: "execution_mode_incompatible",
+        compatible: false,
+      }),
+    }));
+    expect(beastReport.ok).toBe(false);
+
+    const byokUnderGuardReport = await runDoctorReport({
+      env: cliEnv(),
+      commandRunner: fakeRunner(
+        { stdout: "authenticated: true\n", stderr: "", exitCode: 0 },
+        undefined,
+        { init: { stdout: "walletMode: byok\ntradingMode:\nmnemonicEncrypted: true\n", stderr: "", exitCode: 0 } },
+      ),
+    });
+    expect(byokUnderGuardReport.checks).toContainEqual(expect.objectContaining({
+      id: "agent-wallet-cli-health",
+      status: "block",
+      details: expect.objectContaining({
+        category: "execution_mode_incompatible",
+        compatible: false,
+      }),
+    }));
+
+    const byokBeastReport = await runDoctorReport({
+      env: {
+        ...cliEnv(),
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+      },
+      commandRunner: fakeRunner(
+        { stdout: "authenticated: true\n", stderr: "", exitCode: 0 },
+        undefined,
+        { init: { stdout: "walletMode: byok\ntradingMode: beast\nmnemonicEncrypted: true\n", stderr: "", exitCode: 0 } },
+      ),
+    });
+    expect(byokBeastReport.checks).toContainEqual(expect.objectContaining({
+      id: "agent-wallet-cli-health",
+      status: "block",
+      details: expect.objectContaining({
+        category: "execution_mode_incompatible",
+        compatible: false,
+        executionBoundary: "existing-wallet-local-bounded",
+      }),
+    }));
+  });
+
+  it("blocks runDoctorReport when BYOK profile overlaps MM_HOME before spawning mm", async () => {
+    const report = await runDoctorReport({
+      env: {
+        ...cliEnv(),
+        MM_HOME: "C:\\shared-mm-home",
+        SWEEP_DUST_BYOK_MM_HOME: "C:\\shared-mm-home",
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+      },
+    });
+
+    expect(report.ok).toBe(false);
+    expect(report.checks).toContainEqual(expect.objectContaining({
+      id: "agent-wallet-cli-health",
+      status: "block",
+      message: "Dedicated BYOK Agent Wallet profile is not isolated",
+    }));
+  });
 });
 
 function cliEnv(): NodeJS.ProcessEnv {
@@ -417,7 +493,7 @@ function cliEnv(): NodeJS.ProcessEnv {
 function fakeRunner(
   result: Awaited<ReturnType<CommandRunner["run"]>>,
   versionResult: Awaited<ReturnType<CommandRunner["run"]>> | undefined = {
-    stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+    stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
     stderr: "",
     exitCode: 0,
   },
@@ -429,7 +505,7 @@ function fakeRunner(
 ): CommandRunner & { calls: string[][] } {
   const calls: string[][] = [];
   const reviewedVersion = versionResult ?? {
-    stdout: "@metamask/agent-wallet/5.2.0 win32-x64 node-v24.5.0\n",
+    stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n",
     stderr: "",
     exitCode: 0,
   };

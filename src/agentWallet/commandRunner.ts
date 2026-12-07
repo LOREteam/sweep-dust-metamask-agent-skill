@@ -1,15 +1,21 @@
 import { spawn } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { readBoundedJsonFile } from "../storage/boundedFile.js";
-import { REVIEWED_AGENT_WALLET_CLI_VERSION } from "../config/agentWalletCliContract.js";
+import {
+  isReviewedAgentWalletCliVersion,
+  REVIEWED_AGENT_WALLET_CLI_VERSION,
+} from "../config/agentWalletCliContract.js";
 import {
   agentWalletExecutionAuthority,
   agentWalletExecutionAuthorityBlocker,
   type AgentWalletExecutionAuthorityProvider,
 } from "./executionAuthority.js";
+import { assertSafeAgentWalletId } from "./idValidation.js";
+import { agentWalletExecutionBoundary } from "./readiness.js";
 import { encryptedByokRuntimePassword } from "./runtimeUnlock.js";
 import { acquireAgentWalletProfileExecutionLock } from "./profileExecutionLock.js";
 
@@ -146,6 +152,7 @@ export class SpawnCommandRunner implements CommandRunner {
     assertStructuredSuccessIdleBound(options.completeOnStructuredSuccessIdleMs);
     if (command === "mm") {
       assertNoInlineAgentWalletCredentials(args);
+      assertAllowedAgentWalletRunnerCommand(args);
       if (agentWalletPreSpawnRunner.getStore() === this) {
         if (isAgentWalletSwapExecutionCommand(args)) {
           throw new Error("Nested Agent Wallet execution is not allowed during pre-spawn revalidation");
@@ -174,22 +181,23 @@ export class SpawnCommandRunner implements CommandRunner {
     const env = this.options.env ?? process.env;
     if (
       command === "mm"
-      && env.MM_HOME
       && agentWalletProfileLockRunner.getStore() !== this
     ) {
-      let lock: ReturnType<typeof acquireAgentWalletProfileExecutionLock>;
+      let lock: ReturnType<typeof acquireAgentWalletProfileExecutionLock> | undefined;
       try {
-        lock = acquireAgentWalletProfileExecutionLock(env.MM_HOME);
+        lock = acquireRunnerProfileLock(env);
       } catch (error) {
         throw new CommandPreSpawnRejectedError(error);
       }
-      try {
-        return await agentWalletProfileLockRunner.run(
-          this,
-          () => this.spawnCommandLocked(command, args, options, lifecycle),
-        );
-      } finally {
-        lock.release();
+      if (lock) {
+        try {
+          return await agentWalletProfileLockRunner.run(
+            this,
+            () => this.spawnCommandLocked(command, args, options, lifecycle),
+          );
+        } finally {
+          lock.release();
+        }
       }
     }
     return this.spawnCommandLocked(command, args, options, lifecycle);
@@ -247,15 +255,18 @@ export class SpawnCommandRunner implements CommandRunner {
                 entryPoint: revalidatedAgentWallet.entryPoint,
               },
               this.options.executionAuthorityProviderForTesting,
+              env,
             ).verified
           ) {
             resolve(unverifiedAgentWalletExecutionResult());
             return;
           }
-          executionPassword = encryptedByokRuntimePassword(env);
-          if (executionPassword === undefined) {
-            resolve(missingAgentWalletRuntimeUnlockResult());
-            return;
+          if (agentWalletExecutionBoundary(env) === "existing-wallet-local-bounded") {
+            executionPassword = encryptedByokRuntimePassword(env);
+            if (executionPassword === undefined) {
+              resolve(missingAgentWalletRuntimeUnlockResult());
+              return;
+            }
           }
         }
       }
@@ -402,6 +413,11 @@ export class SpawnCommandRunner implements CommandRunner {
           terminateProcessTree(child, false, terminationEnv);
           structuredSuccessForceTimeout = setTimeout(() => {
             terminateProcessTree(child, true, terminationEnv);
+            finish({
+              stdout: Buffer.concat(stdout).toString("utf8"),
+              stderr: Buffer.concat(stderr).toString("utf8"),
+              exitCode: 0,
+            });
           }, forcedTerminationGraceMs);
         }, idleMs);
       };
@@ -469,11 +485,15 @@ export class SpawnCommandRunner implements CommandRunner {
 }
 
 function assertNoInlineAgentWalletCredentials(args: readonly string[]): void {
-  const passwordManagementCommand = args[0]?.toLowerCase() === "wallet" &&
+  const normalizedCommand = args[0]?.toLowerCase();
+  const passwordManagementCommand = normalizedCommand === "wallet" &&
     args[1]?.toLowerCase() === "password";
+  const loginCommand = normalizedCommand === "login";
   const forbiddenFlags = passwordManagementCommand
     ? ["--password", "--mnemonic", "--current", "--new"]
-    : ["--password", "--mnemonic"];
+    : loginCommand
+      ? ["--password", "--mnemonic", "--token"]
+      : ["--password", "--mnemonic"];
   const hasInlineCredential = args.some((argument) => {
     const normalized = argument.toLowerCase();
     return forbiddenFlags.some((flag) => normalized === flag || normalized.startsWith(`${flag}=`));
@@ -482,6 +502,101 @@ function assertNoInlineAgentWalletCredentials(args: readonly string[]): void {
     throw new Error(
       "MetaMask Agent Wallet credentials must be provided only through the reviewed environment boundary",
     );
+  }
+}
+
+export function assertAllowedAgentWalletRunnerCommand(
+  args: readonly string[],
+  options: { allowInteractiveSetup?: boolean } = {},
+): void {
+  if (args.length === 0) {
+    throw new Error("MetaMask Agent Wallet command is missing a reviewed subcommand");
+  }
+  if (args.length === 1 && args[0] === "--version") {
+    return;
+  }
+  if (args[0]!.startsWith("-")) {
+    throw new Error("MetaMask Agent Wallet runner forbids leading flags before the subcommand");
+  }
+  const primary = args[0];
+  const secondary = args[1];
+  const tertiary = args[2];
+
+  if (
+    options.allowInteractiveSetup === true
+    && ((primary === "login" && args.length === 1)
+      || (primary === "init" && secondary === "--wallet"))
+  ) {
+    return;
+  }
+
+  if (
+    (primary === "auth" && secondary === "status")
+    || (primary === "init" && secondary === "show")
+    || (primary === "chains" && secondary === "list")
+    || (primary === "token" && secondary === "assets")
+    || (primary === "token" && secondary === "list" && tertiary === "search")
+    || (primary === "wallet" && (
+      secondary === "address"
+      || secondary === "balance"
+      || secondary === "list"
+      || secondary === "select"
+    ))
+    || (primary === "swap" && (secondary === "quote" || secondary === "status"))
+  ) {
+    return;
+  }
+  if (primary === "wallet" && secondary === "requests" && tertiary === "watch") {
+    if (args.length === 4 && args[3] === "--help") {
+      return;
+    }
+    if (args.length >= 4 && typeof args[3] === "string") {
+      assertSafeAgentWalletId(args[3], "pollingId");
+      return;
+    }
+    throw new Error("MetaMask Agent Wallet watch command requires a valid pollingId");
+  }
+  if (primary === "swap" && secondary === "execute") {
+    if ((args.length === 3 && args[2] === "--help") || isAgentWalletControlledSwapExecutionCommand(args)) {
+      return;
+    }
+    throw new Error("MetaMask Agent Wallet swap execute command is outside the reviewed contract");
+  }
+  if (primary === "transfer" && args.length === 2 && secondary === "--help") {
+    return;
+  }
+  throw new Error("MetaMask Agent Wallet command is outside the reviewed runner allowlist");
+}
+
+function acquireRunnerProfileLock(
+  env: NodeJS.ProcessEnv,
+): ReturnType<typeof acquireAgentWalletProfileExecutionLock> | undefined {
+  const explicitHome = env.MM_HOME?.trim();
+  if (explicitHome) {
+    return acquireAgentWalletProfileExecutionLock(explicitHome);
+  }
+  const baseHome = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  const defaultProfile = join(baseHome, ".metamask");
+  try {
+    const metadata = lstatSync(defaultProfile);
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new Error("Agent Wallet profile lock requires a canonical non-linked MM_HOME");
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "EPERM" || code === "EACCES") {
+      return undefined;
+    }
+    throw error;
+  }
+  try {
+    return acquireAgentWalletProfileExecutionLock(defaultProfile);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "EROFS") {
+      return undefined;
+    }
+    throw error;
   }
 }
 
@@ -663,7 +778,9 @@ function hasStructuredSuccess(output: string): boolean {
   } catch {
     // TOON output is checked below.
   }
-  return /(?:^|\r?\n)ok:\s*true\s*(?:\r?\n|$)/u.test(output);
+  return /^ok:[ \t]*true[ \t]*(?:\r?\n|$)/u.test(output)
+    && (!output.includes("\n") || /\r?\n$/u.test(output))
+    && !/(?:^|\r?\n)ok:[ \t]*false\b/iu.test(output);
 }
 
 function unavailableAgentWalletCommandResult(): CommandResult {
@@ -701,6 +818,14 @@ function redactCommandResult(result: CommandResult, secret: string | undefined):
 function redactCommandError(error: Error, secret: string | undefined): Error {
   if (secret === undefined) {
     return error;
+  }
+  if (error instanceof CommandCancelledError) {
+    const safe = new CommandCancelledError(error.spawnStarted);
+    safe.message = redactExactSecret(error.message, secret);
+    if (error.stack) {
+      safe.stack = redactExactSecret(error.stack, secret);
+    }
+    return safe;
   }
   const safe = new Error(redactExactSecret(error.message, secret));
   safe.name = error.name;
@@ -754,6 +879,8 @@ export function resolveCommandInvocation(
   env: NodeJS.ProcessEnv = process.env,
 ): CommandInvocation | undefined {
   if (command === "mm") {
+    assertNoInlineAgentWalletCredentials(args);
+    assertAllowedAgentWalletRunnerCommand(args, { allowInteractiveSetup: true });
     return commandInvocationForTrustedAgentWallet(
       args,
       resolveTrustedAgentWalletEntryPointDetails(env),
@@ -802,11 +929,8 @@ function resolveTrustedAgentWalletEntryPointDetails(
   nodeExecutablePath = process.execPath,
 ): TrustedAgentWalletEntryPoint | undefined {
   const configuredPath = env.MM_CLI_PATH?.trim();
-  if (configuredPath && isAbsolute(configuredPath)) {
-    const configuredEntryPoint = trustedAgentWalletEntryPointFromPath(configuredPath);
-    if (configuredEntryPoint) {
-      return configuredEntryPoint;
-    }
+  if (configuredPath) {
+    return isAbsolute(configuredPath) ? trustedAgentWalletEntryPointFromPath(configuredPath) : undefined;
   }
 
   for (const packageRoot of trustedGlobalAgentWalletPackageRoots(env, platform, nodeExecutablePath)) {
@@ -968,9 +1092,13 @@ function sameTrustedAgentWalletEntryPoint(
 }
 
 function isReviewedAgentWalletPackage(value: unknown): boolean {
-  return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    (value as { name?: unknown }).name === "@metamask/agent-wallet" &&
-    (value as { version?: unknown }).version === REVIEWED_AGENT_WALLET_CLI_VERSION;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const version = (value as { version?: unknown }).version;
+  return (value as { name?: unknown }).name === "@metamask/agent-wallet" &&
+    typeof version === "string" &&
+    (version === REVIEWED_AGENT_WALLET_CLI_VERSION || isReviewedAgentWalletCliVersion(version));
 }
 
 export function resolveCommandEnv(
@@ -1003,15 +1131,24 @@ function isAgentWalletSwapExecutionCommand(args: readonly string[]): boolean {
 }
 
 function isAgentWalletControlledSwapExecutionCommand(args: readonly string[]): boolean {
-  return args.length === 7
-    && args[0] === "swap"
-    && args[1] === "execute"
-    && args[2] === "--quote-id"
-    && typeof args[3] === "string"
-    && args[3].trim().length > 0
-    && args[4] === "--wallet-timeout"
-    && /^(?:[1-9]\d{0,3})$/u.test(args[5] ?? "")
-    && args[6] === "--toon";
+  if (
+    args.length !== 7
+    || args[0] !== "swap"
+    || args[1] !== "execute"
+    || args[2] !== "--quote-id"
+    || typeof args[3] !== "string"
+    || args[4] !== "--wallet-timeout"
+    || !/^(?:[1-9]\d{0,3})$/u.test(args[5] ?? "")
+    || args[6] !== "--toon"
+  ) {
+    return false;
+  }
+  try {
+    assertSafeAgentWalletId(args[3], "quoteId");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function resolveTerminationEnv(

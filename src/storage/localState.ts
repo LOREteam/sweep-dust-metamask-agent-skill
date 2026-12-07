@@ -165,8 +165,11 @@ function assertUsableLocalStateEncryptionKey(encryptionKey: string): void {
 }
 
 function localStateEncryptionOptions(options: LocalStateOptions) {
+  if (options.encryptionKey !== undefined) {
+    assertUsableLocalStateEncryptionKey(options.encryptionKey);
+  }
   return {
-    ...(options.encryptionKey ? { encryptionKey: options.encryptionKey } : {}),
+    ...(options.encryptionKey !== undefined ? { encryptionKey: options.encryptionKey } : {}),
     format: "sweep-dust-local-state",
     missingKeyMessage: "Local state is encrypted; set SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY to read it",
     wrongKeyMessage: "Local state could not be decrypted with the configured encryption key",

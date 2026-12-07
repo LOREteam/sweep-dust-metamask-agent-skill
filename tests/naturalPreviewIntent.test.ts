@@ -12,7 +12,11 @@ import { wordlist as traditionalChineseBip39Wordlist } from "@scure/bip39/wordli
 import { describe, expect, it } from "vitest";
 
 import { SUPPORTED_CHAINS } from "../src/config/chains.js";
-import { previewArgumentsFromNaturalIntent } from "../src/intent/naturalPreviewIntent.js";
+import {
+  LOCALIZED_EXPLICIT_TOKEN_ALIASES,
+  maxPreviewNaturalIntentLength,
+  previewArgumentsFromNaturalIntent,
+} from "../src/intent/naturalPreviewIntent.js";
 
 const syntheticValidEnglishMnemonics = [
   [12, entropyToMnemonic(new Uint8Array(16), englishBip39Wordlist)],
@@ -155,7 +159,7 @@ describe("previewArgumentsFromNaturalIntent", () => {
     expect(args["--max-total-usd"]).toBeUndefined();
   });
 
-  it.each(SUPPORTED_CHAINS.filter((chain) => chain.nativeTokenSymbol !== "CELO").map((chain) => [
+  it.each(SUPPORTED_CHAINS.map((chain) => [
     chain.name,
     chain.aliases[0],
     String(chain.chainId),
@@ -172,25 +176,61 @@ describe("previewArgumentsFromNaturalIntent", () => {
       "--destination-chain": chainId,
       "--destination-symbol": nativeSymbol,
     });
+    expect(args["--destination-token"]).toBeUndefined();
     expect(args["--max-total-usd"]).toBeUndefined();
   });
 
-  it("keeps Celo as an explicit source chain while CELO alone is ambiguous as a destination", () => {
-    const args = argsToRecord(previewArgumentsFromNaturalIntent(
+  it("keeps Celo as an explicit source chain and unique single-chain native destination", () => {
+    const fromCelo = argsToRecord(previewArgumentsFromNaturalIntent(
       "collect dust from Celo into Linea ETH",
       [],
     ));
-
-    expect(args).toMatchObject({
+    expect(fromCelo).toMatchObject({
       "--sweep-mode": "single-destination",
       "--source-chains": "42220",
       "--destination-chain": "59144",
       "--destination-symbol": "ETH",
     });
+
+    const intoCelo = argsToRecord(previewArgumentsFromNaturalIntent(
+      "collect dust from all chains into CELO",
+      [],
+    ));
+    expect(intoCelo).toMatchObject({
+      "--sweep-mode": "single-destination",
+      "--source-chains": "all-supported",
+      "--destination-chain": "42220",
+      "--destination-symbol": "CELO",
+    });
+    expect(intoCelo["--destination-token"]).toBeUndefined();
   });
 
-  it.each(["ETH", "BNB", "POL", "AVAX", "CELO", "ARB", "OP"] as const)(
-    "does not infer a destination chain from native symbol %s alone",
+  it.each([
+    ["BNB", "56", "BNB"],
+    ["POL", "137", "POL"],
+    ["MATIC", "137", "POL"],
+    ["AVAX", "43114", "AVAX"],
+    ["CELO", "42220", "CELO"],
+  ] as const)(
+    "resolves unique single-chain native symbol %s to chain %s (%s)",
+    (symbol, chainId, expectedSymbol) => {
+      const args = argsToRecord(previewArgumentsFromNaturalIntent(
+        `collect dust from all chains into ${symbol}`,
+        [],
+      ));
+
+      expect(args).toMatchObject({
+        "--sweep-mode": "single-destination",
+        "--source-chains": "all-supported",
+        "--destination-chain": chainId,
+        "--destination-symbol": expectedSymbol,
+      });
+      expect(args["--destination-token"]).toBeUndefined();
+    },
+  );
+
+  it.each(["ETH", "ARB", "OP", "USDC", "USDT"] as const)(
+    "does not infer a destination chain from multi-chain or ambiguous symbol %s alone",
     (symbol) => {
       expect(() => previewArgumentsFromNaturalIntent(
         `collect dust from all chains into ${symbol}`,
@@ -381,6 +421,244 @@ describe("previewArgumentsFromNaturalIntent", () => {
       "--destination-chain": "8453",
       "--destination-symbol": "ETH",
       "--allow-uneconomic-swaps": "true",
+    });
+  });
+
+  it("sets maxPreviewNaturalIntentLength to 500 and exports localized explicit token aliases", () => {
+    expect(maxPreviewNaturalIntentLength).toBe(500);
+    expect(LOCALIZED_EXPLICIT_TOKEN_ALIASES.get("линея")).toBe("LINEA");
+    expect(LOCALIZED_EXPLICIT_TOKEN_ALIASES.get("лінея")).toBe("LINEA");
+    expect(LOCALIZED_EXPLICIT_TOKEN_ALIASES.get("эфир")).toBe("ETH");
+    expect(LOCALIZED_EXPLICIT_TOKEN_ALIASES.get("юсдс")).toBe("USDC");
+    expect(LOCALIZED_EXPLICIT_TOKEN_ALIASES.get("юсдт")).toBe("USDT");
+  });
+
+  it("extracts ERC-20 destination tokens without requiring the literal word token", () => {
+    const usdcOnBase = argsToRecord(previewArgumentsFromNaturalIntent(
+      "swap all dust into USDC on Base",
+      [],
+    ));
+    expect(usdcOnBase).toEqual({
+      "--sweep-mode": "single-destination",
+      "--source-chains": "all-supported",
+      "--destination-chain": "8453",
+      "--destination-token": "USDC",
+      "--destination-symbol": "USDC",
+    });
+
+    const baseUsdc = argsToRecord(previewArgumentsFromNaturalIntent(
+      "collect dust from Arbitrum and Optimism into Base USDC",
+      [],
+    ));
+    expect(baseUsdc).toEqual({
+      "--sweep-mode": "single-destination",
+      "--source-chains": "10,42161",
+      "--destination-chain": "8453",
+      "--destination-token": "USDC",
+      "--destination-symbol": "USDC",
+    });
+
+    const arbOnArbitrum = argsToRecord(previewArgumentsFromNaturalIntent(
+      "swap dust into ARB on Arbitrum",
+      [],
+    ));
+    expect(arbOnArbitrum).toEqual({
+      "--sweep-mode": "single-destination",
+      "--source-chains": "all-supported",
+      "--destination-chain": "42161",
+      "--destination-token": "ARB",
+      "--destination-symbol": "ARB",
+    });
+  });
+
+  it("resolves localized chain-named ERC-20 targets and Russian asset/typo variants", () => {
+    expect(previewArgumentsFromNaturalIntent(
+      "Свапни все акивы во всех сетях в актив линея в сети линея",
+      [],
+    )).toEqual([
+      "--sweep-mode", "single-destination",
+      "--source-chains", "all-supported",
+      "--destination-chain", "59144",
+      "--destination-token", "LINEA",
+      "--destination-symbol", "LINEA",
+    ]);
+
+    expect(previewArgumentsFromNaturalIntent(
+      "поменяй всю пыль в актив линея",
+      [],
+    )).toEqual([
+      "--sweep-mode", "single-destination",
+      "--source-chains", "all-supported",
+      "--destination-chain", "59144",
+      "--destination-token", "LINEA",
+      "--destination-symbol", "LINEA",
+    ]);
+
+    expect(previewArgumentsFromNaturalIntent(
+      "переведи всю пыль в актив эфир в сети линея",
+      [],
+    )).toEqual([
+      "--sweep-mode", "single-destination",
+      "--source-chains", "all-supported",
+      "--destination-chain", "59144",
+      "--destination-symbol", "ETH",
+    ]);
+
+    expect(previewArgumentsFromNaturalIntent(
+      "swap all dust into asset linea on linea",
+      [],
+    )).toEqual([
+      "--sweep-mode", "single-destination",
+      "--source-chains", "all-supported",
+      "--destination-chain", "59144",
+      "--destination-token", "LINEA",
+      "--destination-symbol", "LINEA",
+    ]);
+
+    expect(argsToRecord(previewArgumentsFromNaturalIntent(
+      "поменяй все монетки и акивы до $15 в актив юсдс в сети бейс",
+      [],
+    ))).toMatchObject({
+      "--sweep-mode": "single-destination",
+      "--source-chains": "all-supported",
+      "--destination-chain": "8453",
+      "--destination-token": "USDC",
+      "--destination-symbol": "USDC",
+      "--max-dust-usd": "15",
+    });
+  });
+
+  it("keeps chain counts and token counts separate from USD caps", () => {
+    const noUsd = argsToRecord(previewArgumentsFromNaturalIntent(
+      "swap 4 tokens across 3 chains into Base USDC",
+      [],
+    ));
+    expect(noUsd["--max-dust-usd"]).toBeUndefined();
+    expect(noUsd).toMatchObject({
+      "--destination-chain": "8453",
+      "--destination-token": "USDC",
+      "--destination-symbol": "USDC",
+    });
+
+    const withUsd = argsToRecord(previewArgumentsFromNaturalIntent(
+      "свапни токены из 3 сетей до $12 в актив линея",
+      [],
+    ));
+    expect(withUsd["--max-dust-usd"]).toBe("12");
+    expect(withUsd["--destination-chain"]).toBe("59144");
+    expect(withUsd["--destination-token"]).toBe("LINEA");
+  });
+
+  it("normalizes full-width CJK digits and symbols", () => {
+    const args = argsToRecord(previewArgumentsFromNaturalIntent(
+      "把所有链上不超过＄１０．５０的粉尘归集到Base USDC，单笔手续费不超过＄１．２５，总手续费不超过＄６，滑点３．５％",
+      [],
+    ));
+
+    expect(args).toEqual({
+      "--sweep-mode": "single-destination",
+      "--source-chains": "all-supported",
+      "--destination-chain": "8453",
+      "--destination-token": "USDC",
+      "--destination-symbol": "USDC",
+      "--max-dust-usd": "10.5",
+      "--max-fee-per-operation-usd": "1.25",
+      "--max-total-fees-usd": "6",
+      "--max-slippage-percent": "3.5",
+    });
+  });
+
+  it("extracts batch total fees separately from per-operation fees", () => {
+    const args = argsToRecord(previewArgumentsFromNaturalIntent(
+      "swap dust under $25 into Base ETH, fee not above $0.75 per operation, total fees under $4.50",
+      [],
+    ));
+
+    expect(args).toMatchObject({
+      "--max-dust-usd": "25",
+      "--max-fee-per-operation-usd": "0.75",
+      "--max-total-fees-usd": "4.5",
+    });
+  });
+
+  it("preserves extractedArguments on ambiguous_any_destination", () => {
+    let thrown: unknown;
+    try {
+      previewArgumentsFromNaturalIntent("собери пыль до $10 в любую сеть", []);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toMatchObject({
+      name: "SweepDustError",
+      code: "INVARIANT_FAILED",
+      message: "Natural Preview intent is ambiguous",
+      details: {
+        field: "--intent",
+        reasonCode: "ambiguous_any_destination",
+        extractedArguments: ["--max-dust-usd", "10"],
+      },
+    });
+  });
+
+  it("rejects incompatible destination token and chain combinations", () => {
+    expect(() => previewArgumentsFromNaturalIntent(
+      "swap all dust into asset linea on base",
+      [],
+    )).toThrow(/Natural Preview intent is ambiguous/);
+    expect(() => previewArgumentsFromNaturalIntent(
+      "swap all dust into BNB on Base",
+      [],
+    )).toThrow(/Natural Preview intent is ambiguous/);
+  });
+
+  it.each([
+    ["ZH-CN", "把所有链上不超过10美元的粉尘归集到Base USDC，单笔手续费不超过1美元，滑点5%"],
+    ["ZH-TW", "將所有鏈上不超過$10的粉塵歸集到Base的USDC，單筆手續費不超過$1，滑點5%"],
+    ["ES", "recoge todo el polvo debajo de $10 de todas las redes a Base USDC, comisión máxima $1 por operación, deslizamiento 5%"],
+    ["FR", "collecte la poussière sous $10 de toutes les chaînes vers Base USDC, frais max $1 par opération, glissement 5%"],
+    ["DE", "tausche staub unter $10 von allen chains in Base USDC, gebühr maximal $1 pro operation, slippage 5%"],
+    ["PT", "converta toda a poeira abaixo de $10 de todas as redes para Base USDC, taxa máxima $1 por operação, derrapagem 5%"],
+    ["IT", "converti tutta la polvere sotto $10 da tutte le reti in Base USDC, commissione max $1 per operazione, slittamento 5%"],
+    ["UK", "збери весь пил до $10 з усіх мереж у Base USDC, комісія до $1 за операцію, сліппейдж 5%"],
+    ["TR", "tüm ağlardaki $10 altındaki tozu Base USDC'ye çevir, işlem başı komisyon en fazla $1, kayma %5"],
+    ["PL", "zamień cały kurz poniżej $10 ze wszystkich sieci na Base USDC, opłata max $1 za operację, poślizg 5%"],
+    ["JA", "すべてのチェーンの$10以下のダストをBaseのUSDCにスワップ、手数料は1回あたり$1まで、スリッページ5%"],
+    ["KO", "모든 체인의 $10 이하 더스트를 Base USDC로 스왑, 수수료 건당 $1 이하, 슬리피지 5%"],
+  ] as const)("parses %s single-destination USDC intent with settings", (_lang, intentText) => {
+    const args = argsToRecord(previewArgumentsFromNaturalIntent(intentText, []));
+
+    expect(args).toMatchObject({
+      "--sweep-mode": "single-destination",
+      "--source-chains": "all-supported",
+      "--destination-chain": "8453",
+      "--destination-token": "USDC",
+      "--destination-symbol": "USDC",
+      "--max-dust-usd": "10",
+      "--max-fee-per-operation-usd": "1",
+      "--max-slippage-percent": "5",
+    });
+  });
+
+  it.each([
+    ["ZH-CN", "将粉尘保留在原链并兑换为原生代币"],
+    ["ZH-TW", "將粉塵保留在原鏈並兌換為原生代幣"],
+    ["ES", "convierte todo el polvo en monedas nativas por cadena"],
+    ["FR", "convertis la poussière en jetons natifs sur chaque chaîne"],
+    ["DE", "tausche staub auf jeder chain in native tokens"],
+    ["PT", "converta poeira em moedas nativas em cada cadeia"],
+    ["IT", "converti la polvere in token nativi su ogni catena"],
+    ["UK", "обміняй весь пил у нативні монети кожної мережі"],
+    ["TR", "her zincirdeki tozu yerel tokenlara çevir"],
+    ["PL", "zamień kurz na natywne tokeny w każdej sieci"],
+    ["JA", "各チェーンのダストをネイティブトークンにスワップ"],
+    ["KO", "각 체인의 더스트를 네이티브 토큰으로 스왑"],
+  ] as const)("parses %s per-chain-native intent", (_lang, intentText) => {
+    const args = argsToRecord(previewArgumentsFromNaturalIntent(intentText, []));
+
+    expect(args).toEqual({
+      "--sweep-mode": "per-chain-native",
+      "--source-chains": "all-supported",
     });
   });
 });

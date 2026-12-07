@@ -8,7 +8,7 @@ The user journey is intentionally narrow: choose explicit source chains and a sw
 
 ## Current Integration Contract
 
-- Reviewed dependency: MetaMask Agent Wallet CLI `5.2.0` exactly.
+- Reviewed dependency: MetaMask Agent Wallet CLI `8.0.0` (`6.0.0`/`6.1.3` read-only compatible).
 - CLI resolution: an explicit absolute `MM_CLI_PATH` that resolves to the reviewed package, or the standard reviewed global package location. Arbitrary `PATH` shims and workspace cache discovery are not trusted.
 - Wallet profile isolation: the ordinary profile may remain under `MM_HOME`, while existing-wallet BYOK operations use a distinct `SWEEP_DUST_BYOK_MM_HOME` (default `.mm-home-byok`). Equal, overlapping, symlinked, or otherwise unverifiable profile roots fail closed.
 - Current capability: inventory, status, quotes, Preview, refinement, audit, and sanitized readiness summaries.
@@ -89,7 +89,7 @@ To turn the reference build into an executable MetaMask feature, provide a typed
 
 ## Suggested Ask To MetaMask
 
-- Validate the CLI `5.2.0` quote fields used by this adapter or provide a stable typed SDK/API.
+- Validate the CLI `8.0.0` quote fields used by this adapter or provide a stable typed SDK/API.
 - Specify the complete signed authority bundle needed before `submissionReady` may become true.
 - Keep the quote-review-execute boundary mandatory and require fresh review/consent after expiry or drift.
 - Provide a recommended Extension surface for Dust Sweep Intent, including safe recovery and cancellation UX.

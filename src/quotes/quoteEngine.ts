@@ -107,6 +107,8 @@ export class QuoteEngine {
       amount: balance.humanAmount,
       fromChainId: balance.chainId,
       toChainId: route.toChainId,
+      fromAssetId,
+      toAssetId,
       allowFromSymbolAlias: isErc20AssetId(fromAssetId),
       allowToSymbolAlias: isErc20AssetId(toAssetId),
     });
@@ -136,6 +138,7 @@ export class QuoteEngine {
       gasEconomics,
     );
     const requiresApproval = booleanField(quote.raw, "requiresApproval");
+    const buyDecimals = extractQuoteBuyDecimals(quote);
 
     return {
       provider: "metamask-agent-wallet",
@@ -144,6 +147,7 @@ export class QuoteEngine {
       sellSymbol: balance.symbol,
       buyToken: route.buyToken,
       buySymbol: route.toSymbol,
+      ...(buyDecimals !== undefined ? { buyDecimals } : {}),
       sellAmountRaw: balance.balanceRaw,
       sellAmountHuman: balance.humanAmount,
       minBuyAmountRaw: rawAmounts.minDestAssetAmountRaw,
@@ -478,6 +482,8 @@ function assertAgentWalletQuoteRoute(
   quote: {
     fromSymbol: string;
     toSymbol: string;
+    fromAssetId?: string;
+    toAssetId?: string;
     amount: string;
     fromChainId: number;
     toChainId: number;
@@ -485,6 +491,8 @@ function assertAgentWalletQuoteRoute(
   expected: {
     fromSymbol: string;
     toSymbol: string;
+    fromAssetId?: string;
+    toAssetId?: string;
     amount: string;
     fromChainId: number;
     toChainId: number;
@@ -494,15 +502,53 @@ function assertAgentWalletQuoteRoute(
 ): void {
   const fromSymbolMatches = quote.fromSymbol === expected.fromSymbol || expected.allowFromSymbolAlias === true;
   const toSymbolMatches = quote.toSymbol === expected.toSymbol || expected.allowToSymbolAlias === true;
+  const fromAssetMatches =
+    !quote.fromAssetId ||
+    !expected.fromAssetId ||
+    quote.fromAssetId.toLowerCase() === expected.fromAssetId.toLowerCase();
+  const toAssetMatches =
+    !quote.toAssetId ||
+    !expected.toAssetId ||
+    quote.toAssetId.toLowerCase() === expected.toAssetId.toLowerCase();
   if (
     !fromSymbolMatches ||
     !toSymbolMatches ||
+    !fromAssetMatches ||
+    !toAssetMatches ||
     quote.amount !== expected.amount ||
     quote.fromChainId !== expected.fromChainId ||
     quote.toChainId !== expected.toChainId
   ) {
     throw rawQuoteParseError("MetaMask Agent Wallet quote route did not match the requested route", "route");
   }
+}
+
+function extractQuoteBuyDecimals(quote: { buyDecimals?: number; raw: string }): number | undefined {
+  if (quote.buyDecimals !== undefined) {
+    if (!Number.isSafeInteger(quote.buyDecimals) || quote.buyDecimals < 0 || quote.buyDecimals > 36) {
+      throw rawQuoteParseError("MetaMask Agent Wallet quote output included invalid destAsset.decimals", "destAsset.decimals");
+    }
+    return quote.buyDecimals;
+  }
+  try {
+    const parsed = JSON.parse(quote.raw) as unknown;
+    if (isRecord(parsed)) {
+      const candidate = isRecord(parsed["selectedQuote"]) ? parsed["selectedQuote"] : parsed;
+      const destAsset = isRecord(candidate["destAsset"]) ? candidate["destAsset"] : undefined;
+      const decimals = destAsset?.["decimals"];
+      if (decimals !== undefined) {
+        if (typeof decimals !== "number" || !Number.isSafeInteger(decimals) || decimals < 0 || decimals > 36) {
+          throw rawQuoteParseError("MetaMask Agent Wallet quote output included invalid destAsset.decimals", "destAsset.decimals");
+        }
+        return decimals;
+      }
+    }
+  } catch (error) {
+    if (error instanceof SweepDustError) {
+      throw error;
+    }
+  }
+  return undefined;
 }
 
 function isErc20AssetId(value: string): boolean {

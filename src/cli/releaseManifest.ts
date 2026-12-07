@@ -10,7 +10,7 @@ export interface ReleaseManifestFile {
   sha256: string;
 }
 
-export const releaseArtifactExecutionMode = "quote-only" as const;
+export const releaseArtifactExecutionMode = "guard-mode-consent-bound" as const;
 export const releaseArtifactRequiresExternalAgentWalletAuthority = true as const;
 
 export interface ReleaseManifest {

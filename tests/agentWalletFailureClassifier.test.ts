@@ -33,7 +33,8 @@ describe("Agent Wallet failure classifier", () => {
     ["Quote expired before execution", "agent_wallet_quote_expired"],
     ["MFA request rejected by user", "agent_wallet_mfa_rejected"],
     ["MFA timed out before approval", "agent_wallet_mfa_expired"],
-    ["Command timed out after 60000ms", "agent_wallet_mfa_expired"],
+    ["Command timed out after 60000ms", "agent_wallet_execution_timeout"],
+    ["Guard Mode command timed out after 60000ms", "agent_wallet_mfa_expired"],
     ["MetaMask Agent Wallet execute output did not include pollingId", "agent_wallet_execute_handle_missing"],
     ["TOKEN_REFRESH_FAILED auth error", "agent_wallet_backend_auth_refresh_failed"],
     ["Error: spawn mm ENOENT", "agent_wallet_unavailable"],
@@ -297,5 +298,18 @@ describe("Agent Wallet failure classifier", () => {
 
     expect(classifyAgentWalletQuoteFailure(error)).toBe("agent_wallet_unavailable");
     expect(classifyAgentWalletExecutionFailure(error)).toBe("agent_wallet_unavailable");
+  });
+
+  it("distinguishes BYOK execution timeouts from Guard Mode MFA timeouts", () => {
+    const error = new SweepDustError("MetaMask Agent Wallet command failed", "AGENT_WALLET_COMMAND_FAILED", {
+      stderr: "Command timed out after 60000ms",
+    });
+
+    expect(classifyAgentWalletExecutionFailure(error, {
+      executionBoundary: "existing-wallet-local-bounded",
+    })).toBe("agent_wallet_execution_timeout");
+    expect(classifyAgentWalletExecutionFailure(error, {
+      executionBoundary: "guard-mode",
+    })).toBe("agent_wallet_mfa_expired");
   });
 });

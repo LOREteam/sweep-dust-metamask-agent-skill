@@ -184,6 +184,35 @@ describe("formatSkillRuntimePreviewOutput", () => {
       tokenFingerprint: "00000000000001ff",
     }));
   });
+
+  it("preserves and redacts refinement and inventory fields through the Preview formatter", () => {
+    const result = completePreviewResult();
+    result["inventory"] = {
+      executionAllowed: false,
+      quoteMode: "not_requested",
+      sourceAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      nextAction: "Active wallet 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    result["refinement"] = {
+      selectionMode: "include",
+      changedAssetCount: 1,
+      oldPreviewInvalidated: true,
+      quoteId: "should-be-stripped",
+    };
+
+    const output = formatSkillRuntimePreviewOutput(result);
+    expect(output["mode"]).toBe("preview");
+    expect(output["inventory"]).toEqual({
+      executionAllowed: false,
+      quoteMode: "not_requested",
+      nextAction: "Active wallet [redacted-address]",
+    });
+    expect(output["refinement"]).toEqual({
+      selectionMode: "include",
+      changedAssetCount: 1,
+      oldPreviewInvalidated: true,
+    });
+  });
 });
 
 describe("formatSkillRuntimePreviewSummaryOutput", () => {

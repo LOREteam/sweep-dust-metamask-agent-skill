@@ -46,16 +46,19 @@ const scryptMaxMemoryBytes = 64 * 1024 * 1024;
 
 export function serializeMaybeEncryptedJson(value: unknown, options: EncryptedJsonOptions): string {
   const plaintext = JSON.stringify(value);
-  if (!options.encryptionKey) {
+  if (options.encryptionKey === undefined) {
     return plaintext;
   }
   return JSON.stringify(encryptJson(plaintext, options.encryptionKey, options.format));
 }
 
 export function parseMaybeEncryptedJson(raw: string, options: EncryptedJsonOptions): unknown {
+  if (options.encryptionKey !== undefined) {
+    assertUsableEncryptionKey(options.encryptionKey);
+  }
   const parsed = JSON.parse(raw) as unknown;
   if (!isEncryptedJsonEnvelope(parsed, options.format)) {
-    if (looksLikeEncryptedJsonEnvelope(parsed)) {
+    if (options.encryptionKey !== undefined || looksLikeEncryptedJsonEnvelope(parsed)) {
       throw new Error(options.wrongKeyMessage);
     }
     return parsed;

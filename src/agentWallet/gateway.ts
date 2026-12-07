@@ -32,7 +32,8 @@ export interface AgentWalletExecuteOptions {
 }
 
 export interface AgentWalletExecutionCapabilities {
-  cliMajor: 5;
+  cliVersion?: "8.0.0" | "6.0.0" | "6.1.3";
+  cliMajor?: number;
   quoteIdExecute: true;
   pollingIdWatch: true;
   quoteIdStatus: true;
@@ -43,8 +44,8 @@ export interface AgentWalletExecutionCapabilities {
   gaslessSwap: boolean;
   atomicMultiTokenBatch: boolean;
   integratorServiceFee: false;
-  approvalManagedByProvider?: false;
-  allowanceCleanupSupported?: false;
+  approvalManagedByProvider?: boolean;
+  allowanceCleanupSupported?: boolean;
 }
 
 interface AgentWalletExecuteBindingBase {

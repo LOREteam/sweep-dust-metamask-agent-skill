@@ -148,13 +148,14 @@ export interface SweepPipelineSettings {
   sourceChainIds: number[];
   nativeGasFundingChainIds?: number[];
   destinationChainId?: number;
-  destinationToken?: "native";
+  destinationToken?: HexAddress | "native" | string;
   destinationSymbol?: string;
   minDustUsdPerToken: string;
   maxDustUsdPerToken: string;
   minNetProfitUsd: string;
   maxTotalSweepUsd: string;
   maxGasAndFeesUsd: string;
+  maxTotalFeesUsd?: string;
   allowUneconomicSwaps?: boolean;
   nativeGasReserveUsd?: string;
   nativeMinBridgeUsd?: string;
@@ -275,7 +276,7 @@ export async function runSweepPipeline(input: SweepPipelineInput): Promise<Sweep
   const readiness = input.mode === "execute"
     ? await assertAgentWalletReady(input.agentWallet, input.env ?? process.env)
     : undefined;
-  const request = buildRequest(userAccount, input.settings, input.nowUnixSeconds);
+  const request = buildRequest(userAccount, input.settings, input.nowUnixSeconds, input.tokenRegistry);
   const completedInventoryChainIds = new Set<number>();
   const failedInventoryChainIds = new Set<number>();
   const uncoveredInventoryChainIds = new Set<number>();
@@ -996,6 +997,8 @@ function assertReviewedPreviewExecutionBoundary(preview: SweepPreview, plan: Swe
       preview.destination.chainId !== plan.policy.destinationChainId ||
       preview.destination.symbol !== plan.policy.destinationSymbol ||
       preview.policyScope.destinationChainId !== plan.policy.destinationChainId ||
+      (preview.policyScope.destinationToken !== undefined &&
+        !sameDestinationAsset(preview.policyScope.destinationToken, plan.policy.destinationAsset)) ||
       preview.policyScope.destinationSymbol !== plan.policy.destinationSymbol
     ) {
       throw new SweepDustError(
@@ -1071,6 +1074,7 @@ export async function assertFreshReviewedExecutionState(input: SweepPipelineInpu
   }
 
   const currentTokenByKey = new Map<string, DustBalance>();
+  const freshFeesByStep = new Map<SweepStep, string>();
   if (tokenSteps.length > 0) {
     const tokenStepChainIds = Array.from(new Set(tokenSteps.map((step) =>
       step.type === "swap" ? step.chainId : step.sourceChainId
@@ -1138,6 +1142,7 @@ export async function assertFreshReviewedExecutionState(input: SweepPipelineInpu
       currentPlannedBalances.push(executionBalance);
       currentTokenByKey.set(key, executionBalance);
       const currentFeesUsd = assertFreshTokenFeeCaps(step, executionBalance, plan);
+      freshFeesByStep.set(step, currentFeesUsd);
       assertFreshPositiveNetBenefit(
         executionBalance.usdValue,
         currentFeesUsd,
@@ -1172,7 +1177,7 @@ export async function assertFreshReviewedExecutionState(input: SweepPipelineInpu
     nativeSellSteps.length > 0 ||
     (tokenSteps.length > 0 && input.scanner.scanNativeBalances)
   ) {
-    await assertFreshReviewedNativeState(
+    const nativeFeesByStep = await assertFreshReviewedNativeState(
       input,
       plan,
       nativeSteps,
@@ -1180,6 +1185,21 @@ export async function assertFreshReviewedExecutionState(input: SweepPipelineInpu
       tokenSteps,
       currentTokenByKey,
     );
+    for (const [step, feeUsd] of nativeFeesByStep) {
+      freshFeesByStep.set(step, feeUsd);
+    }
+  }
+  if (plan.policy.maxTotalFeesUsd !== undefined) {
+    let totalFreshFeesUsd = "0";
+    for (const step of plan.steps) {
+      totalFreshFeesUsd = addDecimalStrings(
+        totalFreshFeesUsd,
+        freshFeesByStep.get(step) ?? step.quote.estimatedFeesUsd,
+      );
+    }
+    if (compareDecimalStrings(totalFreshFeesUsd, plan.policy.maxTotalFeesUsd) > 0) {
+      throw freshFeeTokenError("fee_cap_exceeded");
+    }
   }
 }
 
@@ -1230,7 +1250,7 @@ async function assertFreshReviewedNativeState(
   nativeSellSteps: Array<Extract<SweepStep, { type: "swap" | "bridge" }>>,
   tokenSteps: Array<Extract<SweepStep, { type: "swap" | "bridge" }>>,
   currentTokenByKey: ReadonlyMap<string, DustBalance>,
-): Promise<void> {
+): Promise<ReadonlyMap<SweepStep, string>> {
   if (!input.scanner.scanNativeBalances) {
     throw freshNativeBalanceError("native_scan_unavailable");
   }
@@ -1410,6 +1430,7 @@ async function assertFreshReviewedNativeState(
       throw freshNativeBalanceError("balance_or_reserve_changed");
     }
   }
+  return currentFeesUsdByStep;
 }
 
 function assertFreshNativeNetworkFeeCaps(
@@ -2107,10 +2128,12 @@ async function addNativeGasTopUps({
   const dependentFeesUsdByChain = tokenStepUsdTotalsBySourceChain(plan.steps, (step) => step.quote.estimatedFeesUsd);
   let totalMovedUsd = "0";
   let expectedNetProfitUsd = "0";
+  let totalFeesUsd = "0";
 
   for (const step of plan.steps) {
     if (step.type === "gas_top_up") {
       steps.push(step);
+      totalFeesUsd = addDecimalStrings(totalFeesUsd, step.quote.estimatedFeesUsd);
       continue;
     }
     if (step.type === "native_bridge") {
@@ -2162,6 +2185,7 @@ async function addNativeGasTopUps({
         }
       }
       steps.push(step);
+      totalFeesUsd = addDecimalStrings(totalFeesUsd, step.quote.estimatedFeesUsd);
       if (isSingleDestinationPolicy(plan.policy)) {
         addPlannedDestinationNativeCredit(plannedNativeCredits, plan.policy.destinationChainId, step);
       }
@@ -2198,19 +2222,34 @@ async function addNativeGasTopUps({
         });
 
       if (topUp.status === "quoted") {
-        const nextTotalMovedUsd = addDecimalStrings(totalMovedUsd, topUp.step.estimatedUsdValue);
-        topUpsByTargetChainId.set(targetChainId, topUp.step);
-        steps.push(topUp.step);
-        addPlannedFundingDebit(
-          plannedFundingDebitsUsd,
-          topUp.step.sourceChainId,
-          addDecimalStrings(topUp.step.estimatedUsdValue, topUp.step.quote.estimatedFeesUsd),
+        const feeWithTopUpAndStep = addDecimalStrings(
+          totalFeesUsd,
+          addDecimalStrings(topUp.step.quote.estimatedFeesUsd, step.quote.estimatedFeesUsd),
         );
-        totalMovedUsd = nextTotalMovedUsd;
-        expectedNetProfitUsd = subtractDecimalStrings(
-          expectedNetProfitUsd,
-          topUp.step.quote.estimatedFeesUsd,
-        );
+        if (
+          plan.policy.maxTotalFeesUsd !== undefined &&
+          compareDecimalStrings(feeWithTopUpAndStep, plan.policy.maxTotalFeesUsd) > 0
+        ) {
+          blockedTargetChainReasons.set(targetChainId, {
+            reason: `Native gas top-up fee would exceed batch fee cap ${plan.policy.maxTotalFeesUsd}`,
+            diagnosticCode: "policy_fee_cap",
+          });
+        } else {
+          const nextTotalMovedUsd = addDecimalStrings(totalMovedUsd, topUp.step.estimatedUsdValue);
+          topUpsByTargetChainId.set(targetChainId, topUp.step);
+          steps.push(topUp.step);
+          totalFeesUsd = addDecimalStrings(totalFeesUsd, topUp.step.quote.estimatedFeesUsd);
+          addPlannedFundingDebit(
+            plannedFundingDebitsUsd,
+            topUp.step.sourceChainId,
+            addDecimalStrings(topUp.step.estimatedUsdValue, topUp.step.quote.estimatedFeesUsd),
+          );
+          totalMovedUsd = nextTotalMovedUsd;
+          expectedNetProfitUsd = subtractDecimalStrings(
+            expectedNetProfitUsd,
+            topUp.step.quote.estimatedFeesUsd,
+          );
+        }
       } else if (topUp.status === "blocked") {
         blockedTargetChainReasons.set(targetChainId, {
           reason: topUp.reason,
@@ -2244,7 +2283,23 @@ async function addNativeGasTopUps({
       continue;
     }
 
+    if (
+      plan.policy.maxTotalFeesUsd !== undefined &&
+      compareDecimalStrings(addDecimalStrings(totalFeesUsd, step.quote.estimatedFeesUsd), plan.policy.maxTotalFeesUsd) > 0
+    ) {
+      skipped.push({
+        chainId: step.balance.chainId,
+        token: step.balance.token,
+        symbol: step.balance.symbol,
+        code: "policy",
+        reason: `Route fee ${step.quote.estimatedFeesUsd} USD would exceed batch fee cap ${plan.policy.maxTotalFeesUsd}`,
+        diagnosticCode: "policy_fee_cap",
+      });
+      continue;
+    }
+
     steps.push(step);
+    totalFeesUsd = addDecimalStrings(totalFeesUsd, step.quote.estimatedFeesUsd);
       if (isSingleDestinationPolicy(plan.policy)) {
         addPlannedDestinationNativeCredit(plannedNativeCredits, plan.policy.destinationChainId, step);
       }
@@ -2404,7 +2459,7 @@ async function addNativeDustSweeps({
   abortSignal?: AbortSignal;
 }): Promise<{ plan: SweepPlan; nativeBalances?: NativeBalance[] }> {
   assertPreviewNotCancelled(abortSignal);
-  if (!isSingleDestinationPolicy(plan.policy)) {
+  if (!isSingleDestinationPolicy(plan.policy) || plan.policy.destinationAsset !== "native") {
     return { plan };
   }
   const policy = plan.policy;
@@ -2462,6 +2517,10 @@ async function addNativeDustSweeps({
   const dependentFeesUsdByChain = tokenStepUsdTotalsBySourceChain(plan.steps, (step) => step.quote.estimatedFeesUsd);
   let totalMovedUsd = plan.steps.reduce(
     (total, step) => addDecimalStrings(total, stepMovedUsdValue(step)),
+    "0",
+  );
+  let totalFeesUsd = plan.steps.reduce(
+    (total, step) => addDecimalStrings(total, step.quote.estimatedFeesUsd),
     "0",
   );
   let expectedNetProfitUsd = plan.expectedNetProfitUsd;
@@ -2591,6 +2650,13 @@ async function addNativeDustSweeps({
         skipped.push(nativeSkip(balance, `Native bridge fee would exceed per-operation fee cap ${plan.policy.maxGasAndFeesUsd}`, "policy", "policy_fee_cap"));
         continue;
       }
+      if (
+        plan.policy.maxTotalFeesUsd !== undefined &&
+        compareDecimalStrings(addDecimalStrings(totalFeesUsd, quotedNativeBridge.quote.estimatedFeesUsd), plan.policy.maxTotalFeesUsd) > 0
+      ) {
+        skipped.push(nativeSkip(balance, `Native bridge fee would exceed batch fee cap ${plan.policy.maxTotalFeesUsd}`, "policy", "policy_fee_cap"));
+        continue;
+      }
 
       steps.push({
         type: "native_bridge",
@@ -2602,6 +2668,7 @@ async function addNativeDustSweeps({
         estimatedUsdValue: quotedNativeBridge.bridgeUsdValue,
         quote: quotedNativeBridge.quote,
       });
+      totalFeesUsd = addDecimalStrings(totalFeesUsd, quotedNativeBridge.quote.estimatedFeesUsd);
       totalMovedUsd = addDecimalStrings(totalMovedUsd, quotedNativeBridge.bridgeUsdValue);
       expectedNetProfitUsd = addDecimalStrings(expectedNetProfitUsd, expectedNetUsd({
         grossUsd: quotedNativeBridge.bridgeUsdValue,
@@ -3215,6 +3282,26 @@ async function buildPlanningCandidates({
           policyFailureCode: preRiskFailure.code,
           policyFailureReason: preRiskFailure.reason,
           policyFailureDiagnosticCode: preRiskFailure.diagnosticCode,
+        };
+      }
+      if (
+        policy.sweepMode !== "per-chain-native" &&
+        policy.destinationAsset !== "native" &&
+        balance.chainId === policy.destinationChainId &&
+        balance.token.toLowerCase() === policy.destinationAsset.toLowerCase()
+      ) {
+        return {
+          balance,
+          risk: {
+            chainId: balance.chainId,
+            token: balance.token,
+            level: "safe",
+            reasons: ["Balance is already the selected destination token"],
+            executableByDefault: true,
+          },
+          policyFailureCode: "unsupported",
+          policyFailureReason: "Balance is already the selected destination token",
+          policyFailureDiagnosticCode: "unsupported",
         };
       }
       const risk = await riskEngine.assess(balance);
@@ -3990,10 +4077,17 @@ async function enforceTerminalSourceBalanceVerification(input: {
   maxAttempts?: number;
   delayMs?: number;
 }): Promise<SweepExecutionResult> {
-  if (input.executionResult.status !== "completed") {
+  if (
+    input.executionResult.status !== "completed" &&
+    input.executionResult.status !== "partially_completed"
+  ) {
     return input.executionResult;
   }
+  const completedQuoteIdSet = input.executionResult.completedAgentWalletQuoteIds !== undefined
+    ? new Set(input.executionResult.completedAgentWalletQuoteIds)
+    : undefined;
   const sourceSteps = input.plan.steps
+    .filter((step) => completedQuoteIdSet === undefined || completedQuoteIdSet.has(step.quote.agentWalletQuoteId))
     .map((step) => ({ step, check: postExecutionSourceBalanceCheck(step) }))
     .filter((entry): entry is typeof entry & { check: NonNullable<typeof entry.check> } =>
       entry.check !== undefined
@@ -4003,8 +4097,8 @@ async function enforceTerminalSourceBalanceVerification(input: {
   }
 
   const failed: Array<{
+    step: SweepStep;
     chainId: number;
-    symbol: string;
     reasonCode: "post_execution_balance_unavailable" | "post_execution_balance_not_reduced";
   }> = [];
   for (const entry of sourceSteps) {
@@ -4019,10 +4113,8 @@ async function enforceTerminalSourceBalanceVerification(input: {
     });
     if (verification.status !== "verified") {
       failed.push({
+        step: entry.step,
         chainId: entry.check.chainId,
-        symbol: entry.step.type === "swap" || entry.step.type === "bridge"
-          ? entry.step.balance.symbol
-          : "unknown",
         reasonCode: verification.status === "not_reduced"
           ? "post_execution_balance_not_reduced"
           : "post_execution_balance_unavailable",
@@ -4034,9 +4126,25 @@ async function enforceTerminalSourceBalanceVerification(input: {
   }
 
   const reasonCodes = [...new Set(failed.map((item) => item.reasonCode))];
+  const failedQuoteIds = new Set(failed.map((item) => item.step.quote.agentWalletQuoteId));
+  const completedAgentWalletQuoteIds = input.executionResult.completedAgentWalletQuoteIds
+    ?.filter((quoteId) => !failedQuoteIds.has(quoteId));
+  const assetOutcomes = input.executionResult.assetOutcomes
+    ? markFailedVerificationAssetOutcomes(
+        input.executionResult.assetOutcomes,
+        failed,
+        "Terminal source token balance verification failed",
+      )
+    : undefined;
+  const nextStatus = postVerificationExecutionStatus({
+    completedAgentWalletQuoteIds,
+    assetOutcomes,
+    failedCount: failed.length,
+    verifiedCandidateCount: sourceSteps.length,
+  });
   input.statusStore.addEvent(
     input.sweepId,
-    "failed",
+    nextStatus === "partially_completed" ? "executing" : "failed",
     "Terminal Agent Wallet status could not be confirmed by the source token balance check.",
     {
       affectedOperationCount: failed.length,
@@ -4044,30 +4152,12 @@ async function enforceTerminalSourceBalanceVerification(input: {
       reasonCodes,
     },
   );
-  const failedKeys = new Set(failed.map((item) => `${item.chainId}:${item.symbol}`));
   return {
     ...input.executionResult,
-    status: "failed",
+    status: nextStatus,
+    ...(completedAgentWalletQuoteIds !== undefined ? { completedAgentWalletQuoteIds } : {}),
     errors: [...new Set([...input.executionResult.errors, ...reasonCodes])],
-    ...(input.executionResult.assetOutcomes
-      ? {
-        assetOutcomes: input.executionResult.assetOutcomes.map((outcome) => {
-          const failedItem = failed.find((item) =>
-            failedKeys.has(`${outcome.chainId}:${outcome.symbol}`) &&
-            item.chainId === outcome.chainId &&
-            item.symbol === outcome.symbol
-          );
-          return outcome.status === "completed" && failedItem
-            ? {
-              ...outcome,
-              status: "failed" as const,
-              reasonCode: failedItem.reasonCode,
-              reason: "Terminal source token balance verification failed",
-            }
-            : outcome;
-        }),
-      }
-      : {}),
+    ...(assetOutcomes ? { assetOutcomes } : {}),
   };
 }
 
@@ -4081,10 +4171,17 @@ async function enforceTerminalDestinationBalanceVerification(input: {
   maxAttempts?: number;
   delayMs?: number;
 }): Promise<SweepExecutionResult> {
-  if (input.executionResult.status !== "completed") {
+  if (
+    input.executionResult.status !== "completed" &&
+    input.executionResult.status !== "partially_completed"
+  ) {
     return input.executionResult;
   }
+  const completedQuoteIdSet = input.executionResult.completedAgentWalletQuoteIds !== undefined
+    ? new Set(input.executionResult.completedAgentWalletQuoteIds)
+    : undefined;
   const destinationSteps = input.plan.steps.filter((step) =>
+    (completedQuoteIdSet === undefined || completedQuoteIdSet.has(step.quote.agentWalletQuoteId)) &&
     postExecutionDestinationChainId(step) !== undefined
   );
   if (destinationSteps.length === 0) {
@@ -4133,9 +4230,25 @@ async function enforceTerminalDestinationBalanceVerification(input: {
   }
 
   const reasonCodes = [...new Set(failed.map((item) => item.reasonCode))];
+  const failedQuoteIds = new Set(failed.map((item) => item.step.quote.agentWalletQuoteId));
+  const completedAgentWalletQuoteIds = input.executionResult.completedAgentWalletQuoteIds
+    ?.filter((quoteId) => !failedQuoteIds.has(quoteId));
+  const assetOutcomes = input.executionResult.assetOutcomes
+    ? markFailedVerificationAssetOutcomes(
+        input.executionResult.assetOutcomes,
+        failed,
+        "Terminal destination balance verification failed",
+      )
+    : undefined;
+  const nextStatus = postVerificationExecutionStatus({
+    completedAgentWalletQuoteIds,
+    assetOutcomes,
+    failedCount: failed.length,
+    verifiedCandidateCount: destinationSteps.length,
+  });
   input.statusStore.addEvent(
     input.sweepId,
-    "failed",
+    nextStatus === "partially_completed" ? "executing" : "failed",
     "Terminal Agent Wallet status could not be confirmed by the destination balance check.",
     {
       affectedOperationCount: failed.length,
@@ -4145,24 +4258,76 @@ async function enforceTerminalDestinationBalanceVerification(input: {
   );
   return {
     ...input.executionResult,
-    status: "failed",
+    status: nextStatus,
+    ...(completedAgentWalletQuoteIds !== undefined ? { completedAgentWalletQuoteIds } : {}),
     errors: [...new Set([...input.executionResult.errors, ...reasonCodes])],
-    ...(input.executionResult.assetOutcomes
-      ? {
-          assetOutcomes: input.executionResult.assetOutcomes.map((outcome) => {
-            const failedItem = failed.find((item) => executionOutcomeMatchesStep(outcome, item.step));
-            return outcome.status === "completed" && failedItem
-              ? {
-                  ...outcome,
-                  status: "failed" as const,
-                  reasonCode: failedItem.reasonCode,
-                  reason: "Terminal destination balance verification failed",
-                }
-              : outcome;
-          }),
-        }
-      : {}),
+    ...(assetOutcomes ? { assetOutcomes } : {}),
   };
+}
+
+function markFailedVerificationAssetOutcomes(
+  outcomes: readonly SweepAssetExecutionOutcome[],
+  failedItems: ReadonlyArray<{ step: SweepStep; reasonCode: string }>,
+  reason: string,
+): SweepAssetExecutionOutcome[] {
+  const nextOutcomes = outcomes.map((outcome) => ({ ...outcome }));
+  const consumedIndices = new Set<number>();
+  for (const item of failedItems) {
+    const matchIndex = findMatchingCompletedOutcomeIndex(nextOutcomes, item.step, consumedIndices);
+    if (matchIndex === -1) {
+      continue;
+    }
+    consumedIndices.add(matchIndex);
+    nextOutcomes[matchIndex] = {
+      ...nextOutcomes[matchIndex]!,
+      status: "failed",
+      reasonCode: item.reasonCode,
+      reason,
+    };
+  }
+  return nextOutcomes;
+}
+
+function findMatchingCompletedOutcomeIndex(
+  outcomes: readonly SweepAssetExecutionOutcome[],
+  step: SweepStep,
+  consumedIndices: ReadonlySet<number>,
+): number {
+  const stepUsdValue = step.type === "swap" || step.type === "bridge"
+    ? step.balance.usdValue
+    : step.estimatedUsdValue;
+  const exactIndex = outcomes.findIndex((outcome, index) =>
+    !consumedIndices.has(index) &&
+    outcome.status === "completed" &&
+    executionOutcomeMatchesStep(outcome, step) &&
+    (outcome.estimatedUsdValue === undefined || outcome.estimatedUsdValue === stepUsdValue) &&
+    (outcome.estimatedFeesUsd === undefined || outcome.estimatedFeesUsd === step.quote.estimatedFeesUsd)
+  );
+  if (exactIndex !== -1) {
+    return exactIndex;
+  }
+  return outcomes.findIndex((outcome, index) =>
+    !consumedIndices.has(index) &&
+    outcome.status === "completed" &&
+    executionOutcomeMatchesStep(outcome, step)
+  );
+}
+
+function postVerificationExecutionStatus(input: {
+  completedAgentWalletQuoteIds: readonly string[] | undefined;
+  assetOutcomes: readonly SweepAssetExecutionOutcome[] | undefined;
+  failedCount: number;
+  verifiedCandidateCount: number;
+}): SweepExecutionResult["status"] {
+  if (input.completedAgentWalletQuoteIds !== undefined) {
+    return input.completedAgentWalletQuoteIds.length > 0 ? "partially_completed" : "failed";
+  }
+  if (input.assetOutcomes !== undefined) {
+    return input.assetOutcomes.some((outcome) => outcome.status === "completed")
+      ? "partially_completed"
+      : "failed";
+  }
+  return input.failedCount < input.verifiedCandidateCount ? "partially_completed" : "failed";
 }
 
 function executionOutcomeMatchesStep(
@@ -4384,11 +4549,20 @@ function buildRequest(
   userAccount: HexAddress,
   settings: SweepPipelineSettings,
   nowUnixSeconds: number,
+  tokenRegistry: TokenMetadata[],
 ): NormalizedUserSweepRequest {
   const sweepMode = settings.sweepMode;
   if (sweepMode !== "single-destination" && sweepMode !== "per-chain-native") {
     throw new SweepDustError("sweepMode is required for Preview request binding", "INVARIANT_FAILED", {
       field: "sweepMode",
+    });
+  }
+  if (
+    settings.maxTotalFeesUsd !== undefined &&
+    !isBoundedUnsignedDecimalString(settings.maxTotalFeesUsd)
+  ) {
+    throw new SweepDustError("maxTotalFeesUsd must be a bounded unsigned decimal", "INVARIANT_FAILED", {
+      field: "maxTotalFeesUsd",
     });
   }
   const common = {
@@ -4401,6 +4575,7 @@ function buildRequest(
     minNetProfitUsd: settings.minNetProfitUsd,
     maxTotalSweepUsd: settings.maxTotalSweepUsd,
     maxGasAndFeesUsd: settings.maxGasAndFeesUsd,
+    ...(settings.maxTotalFeesUsd !== undefined ? { maxTotalFeesUsd: settings.maxTotalFeesUsd } : {}),
     allowUneconomicSwaps: settings.allowUneconomicSwaps === true,
     policyTtlSeconds: defaultPolicyTtlSeconds,
     expiryUnixSeconds: nowUnixSeconds + defaultPolicyTtlSeconds,
@@ -4412,12 +4587,12 @@ function buildRequest(
     assertNoPerChainDestinationSettings(settings);
     return { ...common, sweepMode };
   }
-  const destination = singleDestinationForSettings(sweepMode, settings);
+  const destination = singleDestinationForSettings(sweepMode, settings, tokenRegistry);
   return {
     ...common,
     sweepMode,
     destinationChainId: destination.chainId,
-  destinationAsset: destination.token,
+    destinationAsset: destination.token,
     destinationSymbol: destination.symbol,
   };
 }
@@ -4498,31 +4673,117 @@ function assertNoPerChainDestinationSettings(settings: SweepPipelineSettings): v
 function singleDestinationForSettings(
   sweepMode: SweepMode,
   settings: SweepPipelineSettings,
-): { chainId: number; token: "native"; symbol: string } {
+  tokenRegistry: TokenMetadata[],
+): { chainId: number; token: HexAddress | "native"; symbol: string } {
   if (settings.destinationChainId === undefined) {
     throw new SweepDustError("destinationChainId is required for single-destination sweep", "INVARIANT_FAILED", {
       field: "destinationChainId",
       sweepMode,
     });
   }
-  if (settings.destinationSymbol === undefined) {
-    throw new SweepDustError("destinationSymbol is required for single-destination sweep", "INVARIANT_FAILED", {
-      field: "destinationSymbol",
-      sweepMode,
-    });
+  const rawToken = settings.destinationToken?.trim();
+  if (rawToken === undefined || rawToken === "" || rawToken.toLowerCase() === "native") {
+    if (settings.destinationSymbol === undefined) {
+      throw new SweepDustError("destinationSymbol is required for single-destination sweep", "INVARIANT_FAILED", {
+        field: "destinationSymbol",
+        sweepMode,
+      });
+    }
+    return {
+      chainId: settings.destinationChainId,
+      token: "native",
+      symbol: normalizedNativeDestinationSymbol(settings.destinationChainId, settings.destinationSymbol),
+    };
   }
-  if (settings.destinationToken !== undefined && settings.destinationToken !== "native") {
-    throw new SweepDustError("destinationToken is required for single-destination sweep", "INVARIANT_FAILED", {
-      field: "destinationToken",
-      expected: "native",
-      sweepMode,
-    });
+
+  let resolved: TokenMetadata;
+  if (evmAddressPattern.test(rawToken)) {
+    const match = tokenRegistry.find(
+      (entry) =>
+        entry.chainId === settings.destinationChainId &&
+        entry.token.toLowerCase() === rawToken.toLowerCase(),
+    );
+    if (!match) {
+      throw new SweepDustError(
+        "Destination ERC-20 token must be present in the governed token registry on the destination chain",
+        "INVARIANT_FAILED",
+        {
+          field: "destinationToken",
+          destinationChainId: settings.destinationChainId,
+          sweepMode,
+        },
+      );
+    }
+    resolved = match;
+  } else {
+    const matches = tokenRegistry.filter(
+      (entry) =>
+        entry.chainId === settings.destinationChainId &&
+        entry.symbol.toUpperCase() === rawToken.toUpperCase(),
+    );
+    if (matches.length === 0) {
+      throw new SweepDustError(
+        "Destination token could not be resolved in the governed token registry on the destination chain",
+        "INVARIANT_FAILED",
+        {
+          field: "destinationToken",
+          destinationChainId: settings.destinationChainId,
+          sweepMode,
+        },
+      );
+    }
+    if (matches.length > 1) {
+      throw new SweepDustError(
+        "Destination token symbol is ambiguous on the destination chain; specify the token contract address",
+        "INVARIANT_FAILED",
+        {
+          field: "destinationToken",
+          destinationChainId: settings.destinationChainId,
+          sweepMode,
+        },
+      );
+    }
+    resolved = matches[0]!;
+  }
+
+  if (resolved.riskLevel === "spam" || resolved.riskLevel === "unsellable") {
+    throw new SweepDustError(
+      "Destination ERC-20 token is blocked by the governed token registry",
+      "INVARIANT_FAILED",
+      {
+        field: "destinationToken",
+        destinationChainId: settings.destinationChainId,
+        sweepMode,
+      },
+    );
+  }
+  if (
+    settings.destinationSymbol !== undefined &&
+    settings.destinationSymbol.trim().toUpperCase() !== resolved.symbol.toUpperCase()
+  ) {
+    throw new SweepDustError(
+      "destinationSymbol must match the resolved destination token",
+      "INVARIANT_FAILED",
+      {
+        field: "destinationSymbol",
+        destinationChainId: settings.destinationChainId,
+        expected: resolved.symbol,
+        sweepMode,
+      },
+    );
   }
   return {
     chainId: settings.destinationChainId,
-    token: "native",
-    symbol: normalizedNativeDestinationSymbol(settings.destinationChainId, settings.destinationSymbol),
+    token: resolved.token,
+    symbol: resolved.symbol,
   };
+}
+
+function sameDestinationAsset(left: HexAddress | "native", right: HexAddress | "native"): boolean {
+  if (left === "native" || right === "native") {
+    return left === right;
+  }
+  return left.toLowerCase() === right.toLowerCase();
 }
 
 function nativeSymbolForChainId(chainId: number): string {
@@ -4563,7 +4824,7 @@ function tokenCandidatesForSafetyFeed(registry: TokenMetadata[], balances: DustB
 }
 
 function tokenCandidatesForAdaptiveAdmission(registry: TokenMetadata[], balances: DustBalance[]): TokenMetadata[] {
-  const registryKeys = new Set(registry.map((token) => tokenCandidateKey(token.chainId, token.token)));
+  const registryKeys = nonAdaptiveRegistryKeys(registry);
   const candidates = new Map<string, TokenMetadata>();
   for (const balance of balances) {
     if (balance.balanceRaw <= 0n || balance.decimals < 0 || balance.decimals > 36) {
@@ -4584,7 +4845,7 @@ function tokenCandidatesForAdaptiveAdmission(registry: TokenMetadata[], balances
 }
 
 function tokenMetadataRejectsForAdaptiveAdmission(registry: TokenMetadata[], balances: DustBalance[]): RiskTokenEntry[] {
-  const registryKeys = new Set(registry.map((token) => tokenCandidateKey(token.chainId, token.token)));
+  const registryKeys = nonAdaptiveRegistryKeys(registry);
   const rejects = new Map<string, Exclude<RiskTokenEntry, string>>();
   for (const balance of balances) {
     const key = tokenCandidateKey(balance.chainId, balance.token);
@@ -4604,6 +4865,14 @@ function tokenMetadataRejectsForAdaptiveAdmission(registry: TokenMetadata[], bal
     });
   }
   return [...rejects.values()];
+}
+
+function nonAdaptiveRegistryKeys(registry: readonly TokenMetadata[]): Set<string> {
+  return new Set(
+    registry
+      .filter((token) => !(token.riskLevel === "unknown" && token.executableByDefault !== true))
+      .map((token) => tokenCandidateKey(token.chainId, token.token)),
+  );
 }
 
 function adaptiveAdmissionMetadataRejectReason(balance: DustBalance): string | undefined {

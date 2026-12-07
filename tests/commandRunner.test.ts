@@ -181,6 +181,7 @@ describe("resolveCommand", () => {
     let passwordReads = 0;
     const env = {
       ...cli.env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
       MM_MNEMONIC: "never-forward-mnemonic",
       DATABASE_PASSWORD: "never-forward-generic-password",
     };
@@ -229,7 +230,11 @@ describe("resolveCommand", () => {
     );
     const proof = createSignedExecutionBundleProof(cli);
     const runner = new SpawnCommandRunner({
-      env: { ...cli.env, MM_PASSWORD: password },
+      env: {
+        ...cli.env,
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+        MM_PASSWORD: password,
+      },
       executionAuthorityProviderForTesting: executionAuthorityProviderForProof(cli, proof),
     });
 
@@ -260,7 +265,10 @@ describe("resolveCommand", () => {
     );
     const proof = createSignedExecutionBundleProof(cli);
     let passwordReads = 0;
-    const env = { ...cli.env };
+    const env = {
+      ...cli.env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+    };
     Object.defineProperty(env, "MM_PASSWORD", {
       enumerable: true,
       get: () => {
@@ -294,7 +302,10 @@ describe("resolveCommand", () => {
     const cli = createReviewedAgentWalletCli(directory);
     writeFileSync(cli.entry, `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "spawned")`, "utf8");
     const runner = new SpawnCommandRunner({
-      env: cli.env,
+      env: {
+        ...cli.env,
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+      },
       executionAuthorityProviderForTesting: executionAuthorityProviderForProof(
         cli,
         createSignedExecutionBundleProof(cli),
@@ -325,7 +336,10 @@ describe("resolveCommand", () => {
     );
     const proof = createSignedExecutionBundleProof(cli);
     let passwordReads = 0;
-    const env = { ...cli.env };
+    const env = {
+      ...cli.env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+    };
     Object.defineProperty(env, "MM_PASSWORD", {
       enumerable: true,
       get: () => {
@@ -375,7 +389,10 @@ describe("resolveCommand", () => {
     let passwordReads = 0;
     let bindingIsCurrent = true;
     let beforeSpawnCalls = 0;
-    const env = { ...cli.env };
+    const env = {
+      ...cli.env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+    };
     Object.defineProperty(env, "MM_PASSWORD", {
       enumerable: true,
       get: () => {
@@ -440,7 +457,10 @@ describe("resolveCommand", () => {
     let nowMilliseconds = 1_000;
     let passwordReads = 0;
     let beforeSpawnCalls = 0;
-    const env = { ...cli.env };
+    const env = {
+      ...cli.env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+    };
     Object.defineProperty(env, "MM_PASSWORD", {
       enumerable: true,
       get: () => {
@@ -500,7 +520,10 @@ describe("resolveCommand", () => {
     );
     const proof = createSignedExecutionBundleProof(cli);
     let passwordReads = 0;
-    const env = { ...cli.env };
+    const env = {
+      ...cli.env,
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+    };
     Object.defineProperty(env, "MM_PASSWORD", {
       enumerable: true,
       get: () => {
@@ -847,7 +870,7 @@ describe("resolveCommand", () => {
     const shim = join(bin, "mm.cmd");
     const entry = join(dist, "index.js");
     writeFileSync(shim, "@ECHO off\n");
-    writeFileSync(join(root, "node_modules", "@metamask", "agent-wallet", "package.json"), '{"name":"@metamask/agent-wallet","version":"5.2.0"}', "utf8");
+    writeFileSync(join(root, "node_modules", "@metamask", "agent-wallet", "package.json"), '{"name":"@metamask/agent-wallet","version":"8.0.0"}', "utf8");
     writeFileSync(entry, "console.log('mm');\n");
 
     const invocation = resolveCommandInvocation("mm", ["auth", "status"], { MM_CLI_PATH: shim });
@@ -864,7 +887,7 @@ describe("resolveCommand", () => {
     const shim = join(npmBin, "mm.cmd");
     const entry = join(dist, "index.js");
     writeFileSync(shim, "@ECHO off\n");
-    writeFileSync(join(npmBin, "node_modules", "@metamask", "agent-wallet", "package.json"), '{"name":"@metamask/agent-wallet","version":"5.2.0"}', "utf8");
+    writeFileSync(join(npmBin, "node_modules", "@metamask", "agent-wallet", "package.json"), '{"name":"@metamask/agent-wallet","version":"8.0.0"}', "utf8");
     writeFileSync(entry, "console.log('mm');\n");
 
     const invocation = resolveCommandInvocation("mm", ["auth", "status"], { MM_CLI_PATH: shim });
@@ -899,15 +922,21 @@ describe("resolveCommand", () => {
   });
 
   it("terminates a read-only command after complete structured success becomes idle", async () => {
+    const cli = createReviewedAgentWalletCli();
+    writeFileSync(
+      cli.entry,
+      "process.stdout.write('ok: true\\nauthenticated: true\\n'); setInterval(() => {}, 1000);",
+      "utf8",
+    );
     const runner = new SpawnCommandRunner({
       timeoutMs: 2_000,
-      env: createReviewedAgentWalletCli().env,
+      env: cli.env,
     });
     const startedAt = Date.now();
 
     const result = await runner.run(
       "mm",
-      ["-e", "process.stdout.write('ok: true\\nauthenticated: true\\n'); setInterval(() => {}, 1000)"],
+      ["auth", "status", "--toon"],
       { completeOnStructuredSuccessIdleMs: 20 },
     );
 
@@ -922,20 +951,25 @@ describe("resolveCommand", () => {
     const directory = mkdtempSync(join(tmpdir(), "sweep-dust-mm-structured-tree-"));
     const markerPath = join(directory, "descendant-survived.txt");
     const childSource = `setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "alive"), 500)`;
-    const parentSource = [
-      'const { spawn } = require("node:child_process")',
-      `spawn(process.execPath, ["-e", ${JSON.stringify(childSource)}], { stdio: "ignore" })`,
-      "process.stdout.write('ok: true\\nauthenticated: true\\n')",
-      "setInterval(() => {}, 1000)",
-    ].join(";");
+    const cli = createReviewedAgentWalletCli(directory);
+    writeFileSync(
+      cli.entry,
+      [
+        'const { spawn } = require("node:child_process");',
+        `spawn(process.execPath, ["-e", ${JSON.stringify(childSource)}], { stdio: "ignore" });`,
+        "process.stdout.write('ok: true\\nauthenticated: true\\n');",
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+      "utf8",
+    );
     const runner = new SpawnCommandRunner({
       timeoutMs: 2_000,
-      env: createReviewedAgentWalletCli().env,
+      env: cli.env,
     });
 
     const result = await runner.run(
       "mm",
-      ["-e", parentSource],
+      ["auth", "status", "--toon"],
       { completeOnStructuredSuccessIdleMs: 20 },
     );
     await new Promise<void>((resolve) => setTimeout(resolve, 750));
@@ -948,14 +982,20 @@ describe("resolveCommand", () => {
   });
 
   it("does not infer success from unstructured output", async () => {
+    const cli = createReviewedAgentWalletCli();
+    writeFileSync(
+      cli.entry,
+      "process.stdout.write('authenticated: true\\n'); setInterval(() => {}, 1000);",
+      "utf8",
+    );
     const runner = new SpawnCommandRunner({
       timeoutMs: 80,
-      env: createReviewedAgentWalletCli().env,
+      env: cli.env,
     });
 
     const result = await runner.run(
       "mm",
-      ["-e", "process.stdout.write('authenticated: true\\n'); setInterval(() => {}, 1000)"],
+      ["auth", "status", "--toon"],
       { completeOnStructuredSuccessIdleMs: 20 },
     );
 
@@ -989,13 +1029,22 @@ describe("resolveCommand", () => {
   it("does not spawn an Agent Wallet command cancelled while queued", async () => {
     const directory = mkdtempSync(join(tmpdir(), "sweep-dust-mm-cancel-"));
     const markerPath = join(directory, "queued-command-ran.txt");
-    const options = { timeoutMs: 2_000, env: createReviewedAgentWalletCli().env };
+    const cli = createReviewedAgentWalletCli(directory);
+    writeFileSync(
+      cli.entry,
+      [
+        "if (process.argv[2] === 'wallet' && process.argv[3] === 'list') setTimeout(() => {}, 300);",
+        `if (process.argv[2] === 'auth') require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "ran");`,
+      ].join("\n"),
+      "utf8",
+    );
+    const options = { timeoutMs: 2_000, env: cli.env };
     const runner = new SpawnCommandRunner(options);
-    const first = runner.run("mm", ["-e", "setTimeout(() => {}, 300)"]);
+    const first = runner.run("mm", ["wallet", "list", "--toon"]);
     const controller = new AbortController();
     const queued = runner.run(
       "mm",
-      ["-e", `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "ran")`],
+      ["auth", "status", "--toon"],
       { signal: controller.signal },
     );
 
@@ -1035,35 +1084,46 @@ describe("resolveCommand", () => {
   it("serializes concurrent MetaMask CLI commands across runner instances", async () => {
     const directory = mkdtempSync(join(tmpdir(), "sweep-dust-mm-queue-"));
     const lockPath = join(directory, "mm-command.lock");
-    const source = [
-      'const fs = require("node:fs")',
-      `const lock = ${JSON.stringify(lockPath)}`,
-      "if (fs.existsSync(lock)) process.exit(9)",
-      'fs.writeFileSync(lock, "locked")',
-      "setTimeout(() => fs.rmSync(lock, { force: true }), 100)",
-    ].join(";");
-    const options = { timeoutMs: 2_000, env: createReviewedAgentWalletCli().env };
+    const cli = createReviewedAgentWalletCli(directory);
+    writeFileSync(
+      cli.entry,
+      [
+        'const fs = require("node:fs");',
+        `const lock = ${JSON.stringify(lockPath)};`,
+        "if (fs.existsSync(lock)) process.exit(9);",
+        'fs.writeFileSync(lock, "locked");',
+        "setTimeout(() => fs.rmSync(lock, { force: true }), 100);",
+      ].join("\n"),
+      "utf8",
+    );
+    const options = { timeoutMs: 2_000, env: cli.env };
     const first = new SpawnCommandRunner(options);
     const second = new SpawnCommandRunner(options);
 
     const results = await Promise.all([
-      first.run("mm", ["-e", source]),
-      second.run("mm", ["-e", source]),
+      first.run("mm", ["wallet", "list", "--toon"]),
+      second.run("mm", ["wallet", "list", "--toon"]),
     ]);
 
     expect(results.map((result) => result.exitCode)).toEqual([0, 0]);
   });
 
   it("bounds the global MetaMask CLI queue across runner instances", async () => {
-    const options = { timeoutMs: 2_000, env: createReviewedAgentWalletCli().env };
+    const cli = createReviewedAgentWalletCli();
+    writeFileSync(
+      cli.entry,
+      "if (process.argv[2] === 'wallet') setTimeout(() => {}, 200);",
+      "utf8",
+    );
+    const options = { timeoutMs: 2_000, env: cli.env };
     const runner = new SpawnCommandRunner(options);
     const accepted = [
-      runner.run("mm", ["-e", "setTimeout(() => {}, 200)"]),
+      runner.run("mm", ["wallet", "list", "--toon"]),
       ...Array.from({ length: maxActiveAgentWalletCommands - 1 }, () =>
-        new SpawnCommandRunner(options).run("mm", ["-e", ""])),
+        new SpawnCommandRunner(options).run("mm", ["auth", "status", "--toon"])),
     ];
 
-    const rejected = await new SpawnCommandRunner(options).run("mm", ["-e", ""]);
+    const rejected = await new SpawnCommandRunner(options).run("mm", ["auth", "status", "--toon"]);
 
     expect(rejected).toEqual({
       stdout: "",
@@ -1119,6 +1179,117 @@ describe("resolveCommand", () => {
       exitCode: 1,
     });
   });
+
+  it("does not read, require, or inject MM_PASSWORD in default or explicit Guard Mode", async () => {
+    const cli = createReviewedAgentWalletCli();
+    writeFileSync(
+      cli.entry,
+      'process.stdout.write(String(process.env.MM_PASSWORD ?? "clean"));',
+      "utf8",
+    );
+    const proof = createSignedExecutionBundleProof(cli);
+    let passwordReads = 0;
+    const omittedEnv = { ...cli.env };
+    Object.defineProperty(omittedEnv, "MM_PASSWORD", {
+      enumerable: true,
+      get: () => {
+        passwordReads += 1;
+        return "must-not-leak-in-guard-mode";
+      },
+    });
+    const guardRunner = new SpawnCommandRunner({
+      env: omittedEnv,
+      executionAuthorityProviderForTesting: executionAuthorityProviderForProof(cli, proof),
+    });
+
+    const omittedResult = await guardRunner.run(
+      "mm",
+      ["swap", "execute", "--quote-id", "safeQuote", "--wallet-timeout", "600", "--toon"],
+    );
+    expect(omittedResult).toEqual({ stdout: "clean", stderr: "", exitCode: 0 });
+    expect(passwordReads).toBe(0);
+
+    const explicitRunner = new SpawnCommandRunner({
+      env: {
+        ...cli.env,
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "guard-mode",
+        MM_PASSWORD: "must-not-leak-in-guard-mode",
+      },
+      executionAuthorityProviderForTesting: executionAuthorityProviderForProof(cli, proof),
+    });
+    const explicitResult = await explicitRunner.run(
+      "mm",
+      ["swap", "execute", "--quote-id", "safeQuote", "--wallet-timeout", "600", "--toon"],
+    );
+    expect(explicitResult).toEqual({ stdout: "clean", stderr: "", exitCode: 0 });
+  });
+
+  it("preserves CommandCancelledError and spawnStarted in BYOK mode when redacted", async () => {
+    const cli = createReviewedAgentWalletCli();
+    writeFileSync(cli.entry, "setTimeout(() => {}, 5000);", "utf8");
+    const proof = createSignedExecutionBundleProof(cli);
+    const controller = new AbortController();
+    const runner = new SpawnCommandRunner({
+      timeoutMs: 5_000,
+      env: {
+        ...cli.env,
+        SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "existing-wallet-local-bounded",
+        MM_PASSWORD: "byok-cancel-secret",
+      },
+      executionAuthorityProviderForTesting: executionAuthorityProviderForProof(cli, proof),
+    });
+
+    const pending = runner.run(
+      "mm",
+      ["swap", "execute", "--quote-id", "safeQuote", "--wallet-timeout", "600", "--toon"],
+      { signal: controller.signal },
+    );
+    setTimeout(() => controller.abort(), 50);
+
+    let caught: unknown;
+    try {
+      await pending;
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CommandCancelledError);
+    expect(caught).toMatchObject({ spawnStarted: true });
+  });
+
+  it("locks default <HOME>/.metamask when MM_HOME is unset", async () => {
+    const cli = createReviewedAgentWalletCli();
+    const homeDir = mkdtempSync(join(tmpdir(), "sweep-dust-default-home-"));
+    const defaultMetaMask = join(homeDir, ".metamask");
+    mkdirSync(defaultMetaMask);
+    writeFileSync(join(defaultMetaMask, ".sweep-dust-mm-profile.lock"), `${process.pid}\n`, "utf8");
+    const runner = new SpawnCommandRunner({
+      env: {
+        ...cli.env,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+      },
+    });
+
+    await expect(runner.run("mm", ["auth", "status", "--toon"])).rejects.toBeInstanceOf(
+      CommandPreSpawnRejectedError,
+    );
+  });
+
+  it.each([
+    ["leading flag", ["-e", "process.exit(0)"]],
+    ["leading global flag before subcommand", ["--toon", "swap", "execute", "--quote-id", "safeQuote"]],
+    ["disallowed mutating command", ["wallet", "send-transaction"]],
+    ["non-help transfer", ["transfer", "--to", "0x1111111111111111111111111111111111111111"]],
+    ["invalid quoteId in swap execute", ["swap", "execute", "--quote-id", "--bad", "--wallet-timeout", "600", "--toon"]],
+    ["invalid pollingId in watch", ["wallet", "requests", "watch", "--bad"]],
+    ["login with --token", ["login", "--token", "abc:def"]],
+  ])("rejects %s at runner boundary and resolveCommandInvocation", async (_label, args) => {
+    const cli = createReviewedAgentWalletCli();
+    const runner = new SpawnCommandRunner({ env: cli.env });
+
+    await expect(runner.run("mm", args)).rejects.toThrow();
+    expect(() => resolveCommandInvocation("mm", args, cli.env)).toThrow();
+  });
 });
 
 function createReviewedAgentWalletCli(root = mkdtempSync(join(tmpdir(), "sweep-dust-reviewed-mm-"))) {
@@ -1131,7 +1302,7 @@ function createReviewedAgentWalletCli(root = mkdtempSync(join(tmpdir(), "sweep-d
   writeFileSync(shim, "@ECHO off\n", "utf8");
   writeFileSync(
     join(packageRoot, "package.json"),
-    '{"name":"@metamask/agent-wallet","version":"5.2.0"}',
+    '{"name":"@metamask/agent-wallet","version":"8.0.0"}',
     "utf8",
   );
   writeFileSync(entry, "if (process.argv[2] === '-e') eval(process.argv[3]);\n", "utf8");
@@ -1156,7 +1327,7 @@ function createSignedExecutionBundleProof(
   const manifest: AgentWalletExecutionBundleManifest = {
     schemaVersion: 2,
     packageName: "@metamask/agent-wallet",
-    packageVersion: "5.2.0",
+    packageVersion: "8.0.0",
     platform: process.platform,
     architecture: process.arch,
     nodeRuntime: process.version,

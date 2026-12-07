@@ -73,6 +73,22 @@ const REQUIRED_SKILL_RUNTIME_FILES = [
 const SKILL_REGISTRY_PATH = `${SKILL_ROOT_PATH}/config/token-registry.json`;
 const SKILL_REGISTRY_SIGNATURE_PATH = `${SKILL_REGISTRY_PATH}.sig.json`;
 const SKILL_REGISTRY_PUBLIC_KEY_PATH = `${SKILL_ROOT_PATH}/config/token-registry-public.pem`;
+export const PINNED_TOKEN_REGISTRY_PUBLIC_KEY_SHA256 =
+  "d3660710ae22ead36188d343a30bfabc39819eb620cf2ef963e6b28799860a33";
+const FORBIDDEN_SKILL_RUNTIME_MARKERS = [
+  "https://api.relay.link",
+  "src/quotes/externalQuoteProviders.ts",
+  "RelayQuoteProvider",
+  "JumperQuoteProvider",
+  "BungeeQuoteProvider",
+] as const;
+const REVIEWED_ROOT_COMPARISON_PATHS = [
+  `${SKILL_ROOT_PATH}/runtime/sweep-dust-runtime.mjs`,
+  SKILL_RUNTIME_MANIFEST_PATH,
+  SKILL_REGISTRY_PATH,
+  SKILL_REGISTRY_SIGNATURE_PATH,
+  SKILL_REGISTRY_PUBLIC_KEY_PATH,
+] as const;
 const EXPECTED_SKILL_LAUNCHER = "#!/usr/bin/env node\n\nawait import(\"../runtime/sweep-dust-runtime.mjs\");\n";
 const maxReleaseManifestBytes = 4 * 1024 * 1024;
 const maxReleaseBundleFileBytes = 64 * 1024 * 1024;
@@ -284,11 +300,7 @@ export function verifyReleaseBundle(input: ReleaseBundleVerifyInput): ReleaseBun
 
 export function runReleaseBundleVerifyCli(input: ReleaseBundleVerifyCliInput = {}): string {
   const argv = input.argv ?? process.argv.slice(2);
-  const bundleDir = readArg(argv, "--bundle") ?? argv[0];
-  if (!bundleDir) {
-    throw new Error("release bundle verification requires --bundle <path>");
-  }
-  const reviewedRootDir = readArg(argv, "--root");
+  const { bundleDir, reviewedRootDir } = parseBundleVerifyArgs(argv);
   return `${JSON.stringify(verifyReleaseBundle({
     bundleDir,
     ...(reviewedRootDir ? { reviewedRootDir } : {}),
@@ -390,17 +402,31 @@ function verifySkillRuntimeBoundaries(
     return false;
   }
   try {
-    const reviewedRuntimePath = reviewedRootDir
-      ? resolve(reviewedRootDir, runtimePath)
-      : resolve(bundleDir, "..", "..", runtimePath);
-    if (!existsSync(reviewedRuntimePath)) {
+    const packagedRuntime = readBundleFile(bundleDir, runtimePath);
+    const runtimeText = packagedRuntime.toString("utf8");
+    if (FORBIDDEN_SKILL_RUNTIME_MARKERS.some((marker) => runtimeText.includes(marker))) {
       return false;
     }
-    const reviewedRuntime = readBoundedRegularFile(reviewedRuntimePath, {
-      maxBytes: maxReleaseBundleFileBytes,
-      description: "Reviewed local Skill runtime",
-    });
-    return readBundleFile(bundleDir, runtimePath).equals(reviewedRuntime);
+    if (!reviewedRootDir) {
+      return true;
+    }
+    for (const comparisonPath of REVIEWED_ROOT_COMPARISON_PATHS) {
+      if (!packagedPaths.includes(comparisonPath)) {
+        return false;
+      }
+      const reviewedPath = resolve(reviewedRootDir, comparisonPath);
+      if (!existsSync(reviewedPath)) {
+        return false;
+      }
+      const reviewedBytes = readBoundedRegularFile(reviewedPath, {
+        maxBytes: maxReleaseBundleFileBytes,
+        description: `Reviewed source artifact (${comparisonPath})`,
+      });
+      if (!readBundleFile(bundleDir, comparisonPath).equals(reviewedBytes)) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
@@ -469,60 +495,100 @@ function verifySkillPermissions(bundleDir: string, packagedPaths: string[]): boo
     if (
       !isRecord(parsed) ||
       !isRecord(parsed["filesystem"]) ||
+      !isRecord(parsed["environment"]) ||
       !isRecord(parsed["network"]) ||
       !isRecord(parsed["wallet"])
     ) {
       return false;
     }
     const filesystem = parsed["filesystem"];
+    const environment = parsed["environment"];
     const network = parsed["network"];
     const wallet = parsed["wallet"];
     return (
       hasExactKeys(parsed, [
         "schemaVersion",
         "runtime",
+        "executionMode",
         "installTimeExecution",
         "dynamicDownloads",
         "telemetry",
         "remoteSweepService",
         "filesystem",
+        "environment",
         "network",
         "wallet",
         "publicOutputProhibitions",
       ]) &&
       hasExactKeys(filesystem, ["read", "write"]) &&
+      hasExactKeys(environment, ["read", "volatileInMemoryOnly", "stripChildEnv"]) &&
       hasExactKeys(network, [
         "metamaskAgentWallet",
+        "publicEvmRpc",
+        "coingeckoNativePrice",
         "externalEvidence",
         "externalComparisonProviders",
         "thirdPartyExecution",
       ]) &&
-      hasExactKeys(wallet, ["rawSigning", "rawCalldata", "rawTransactionRequests", "quoteHandleExecution"]) &&
+      hasExactKeys(wallet, [
+        "rawSigning",
+        "rawCalldata",
+        "rawTransactionRequests",
+        "guardModeOrEncryptedByok",
+        "quoteHandleExecution",
+      ]) &&
       parsed["schemaVersion"] === 1 &&
       parsed["runtime"] === "local-skill-bundle" &&
+      parsed["executionMode"] === "guard-mode-execution" &&
       parsed["installTimeExecution"] === false &&
       parsed["dynamicDownloads"] === false &&
       parsed["telemetry"] === false &&
       parsed["remoteSweepService"] === false &&
       matchesExactStringArray(filesystem["read"], [
+        "skill:runtime/sweep-dust-runtime.mjs",
+        "skill:runtime/runtime-manifest.json",
         "skill:config/token-registry.json",
         "skill:config/token-registry.json.sig.json",
         "skill:config/token-registry-public.pem",
+        "skill-state:runtime.env",
+        "skill-state:SweepDust/**",
       ]) &&
-      matchesExactStringArray(filesystem["write"], ["user-app-data:SweepDust/**"]) &&
+      matchesExactStringArray(filesystem["write"], [
+        "user-app-data:SweepDust/**",
+        "xdg-state:sweep-dust/**",
+        "skill-state:runtime.env",
+      ]) &&
+      matchesExactStringArray(environment["read"], [
+        "SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE",
+        "SWEEP_DUST_HOME",
+        "SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY",
+        "SWEEP_DUST_PREVIEW_INTENT_SECRET",
+        "MM_CLI_PATH",
+        "MM_HOME",
+      ]) &&
+      matchesExactStringArray(environment["volatileInMemoryOnly"], ["MM_PASSWORD"]) &&
+      environment["stripChildEnv"] === true &&
       matchesExactStringArray(network["metamaskAgentWallet"], [
-        "status",
-        "inventory",
-        "quote",
-        "execute",
-        "request-status",
+        "auth-status",
+        "init-show",
+        "wallet-address",
+        "wallet-balance",
+        "token-assets",
+        "chains-list",
+        "swap-quote",
+        "swap-execute",
+        "request-watch",
+        "swap-status",
       ]) &&
+      network["publicEvmRpc"] === "curated-same-chain-readonly-metadata-and-balance" &&
+      network["coingeckoNativePrice"] === "curated-mainnet-native-usd-readonly" &&
       network["externalEvidence"] === "explicit-read-only-consent" &&
       network["externalComparisonProviders"] === false &&
       network["thirdPartyExecution"] === false &&
       wallet["rawSigning"] === false &&
       wallet["rawCalldata"] === false &&
       wallet["rawTransactionRequests"] === false &&
+      wallet["guardModeOrEncryptedByok"] === true &&
       wallet["quoteHandleExecution"] === "fresh-exact-consent" &&
       matchesExactStringArray(parsed["publicOutputProhibitions"], [
         "wallet-address",
@@ -576,6 +642,9 @@ function verifyBundledSkillRegistrySignature(bundleDir: string, packagedPaths: s
       signatureArtifact["alg"] !== "ed25519" ||
       signatureArtifact["registrySha256"] !== sha256(registry) ||
       signatureArtifact["registryByteLength"] !== registry.byteLength ||
+      typeof signatureArtifact["signedAtUnixSeconds"] !== "number" ||
+      !Number.isSafeInteger(signatureArtifact["signedAtUnixSeconds"]) ||
+      signatureArtifact["signedAtUnixSeconds"] <= 0 ||
       typeof signatureArtifact["signature"] !== "string"
     ) {
       return false;
@@ -584,7 +653,11 @@ function verifyBundledSkillRegistrySignature(bundleDir: string, packagedPaths: s
     if (signature.byteLength !== 64 || signature.toString("base64") !== signatureArtifact["signature"]) {
       return false;
     }
-    const publicKey = createPublicKey(readBundleFile(bundleDir, SKILL_REGISTRY_PUBLIC_KEY_PATH));
+    const publicKeyBytes = readBundleFile(bundleDir, SKILL_REGISTRY_PUBLIC_KEY_PATH);
+    if (sha256(publicKeyBytes) !== PINNED_TOKEN_REGISTRY_PUBLIC_KEY_SHA256) {
+      return false;
+    }
+    const publicKey = createPublicKey(publicKeyBytes);
     return publicKey.asymmetricKeyType === "ed25519" && verify(null, registry, publicKey, signature);
   } catch {
     return false;
@@ -833,17 +906,29 @@ const CREDENTIAL_MATERIAL_PATTERNS = [
 const JWT_CANDIDATE_PATTERN =
   /\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g;
 
-function readArg(argv: string[], name: string): string | undefined {
-  const index = argv.indexOf(name);
-  if (index === -1) {
-    return undefined;
+function parseBundleVerifyArgs(argv: string[]): { bundleDir: string; reviewedRootDir?: string } {
+  const allowed = new Set(["--bundle", "--root"]);
+  const values = new Map<string, string>();
+  if (argv.length % 2 !== 0) {
+    throw new Error("release bundle verification requires --bundle <path> and optional --root <path>");
   }
-
-  const value = argv[index + 1];
-  if (!value) {
-    throw new Error(`${name} requires a value`);
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index];
+    const value = argv[index + 1];
+    if (!flag || !allowed.has(flag) || !value || value.startsWith("--") || values.has(flag)) {
+      throw new Error("release bundle verification accepts only unique --bundle <path> and --root <path> arguments");
+    }
+    values.set(flag, value);
   }
-  return value;
+  const bundleDir = values.get("--bundle");
+  if (!bundleDir) {
+    throw new Error("release bundle verification requires --bundle <path>");
+  }
+  const reviewedRootDir = values.get("--root");
+  return {
+    bundleDir,
+    ...(reviewedRootDir ? { reviewedRootDir } : {}),
+  };
 }
 
 function normalizeRelative(rootDir: string, path: string): string {

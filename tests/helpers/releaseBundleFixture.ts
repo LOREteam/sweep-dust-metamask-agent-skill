@@ -1,5 +1,5 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,20 +31,54 @@ export function createBundleRoot(options: { readme?: string } = {}): string {
     JSON.stringify({
       schemaVersion: 1,
       runtime: "local-skill-bundle",
+      executionMode: "guard-mode-execution",
       installTimeExecution: false,
       dynamicDownloads: false,
       telemetry: false,
       remoteSweepService: false,
       filesystem: {
         read: [
+          "skill:runtime/sweep-dust-runtime.mjs",
+          "skill:runtime/runtime-manifest.json",
           "skill:config/token-registry.json",
           "skill:config/token-registry.json.sig.json",
           "skill:config/token-registry-public.pem",
+          "skill-state:runtime.env",
+          "skill-state:SweepDust/**",
         ],
-        write: ["user-app-data:SweepDust/**"],
+        write: [
+          "user-app-data:SweepDust/**",
+          "xdg-state:sweep-dust/**",
+          "skill-state:runtime.env",
+        ],
+      },
+      environment: {
+        read: [
+          "SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE",
+          "SWEEP_DUST_HOME",
+          "SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY",
+          "SWEEP_DUST_PREVIEW_INTENT_SECRET",
+          "MM_CLI_PATH",
+          "MM_HOME",
+        ],
+        volatileInMemoryOnly: ["MM_PASSWORD"],
+        stripChildEnv: true,
       },
       network: {
-        metamaskAgentWallet: ["status", "inventory", "quote", "execute", "request-status"],
+        metamaskAgentWallet: [
+          "auth-status",
+          "init-show",
+          "wallet-address",
+          "wallet-balance",
+          "token-assets",
+          "chains-list",
+          "swap-quote",
+          "swap-execute",
+          "request-watch",
+          "swap-status",
+        ],
+        publicEvmRpc: "curated-same-chain-readonly-metadata-and-balance",
+        coingeckoNativePrice: "curated-mainnet-native-usd-readonly",
         externalEvidence: "explicit-read-only-consent",
         externalComparisonProviders: false,
         thirdPartyExecution: false,
@@ -53,6 +87,7 @@ export function createBundleRoot(options: { readme?: string } = {}): string {
         rawSigning: false,
         rawCalldata: false,
         rawTransactionRequests: false,
+        guardModeOrEncryptedByok: true,
         quoteHandleExecution: "fresh-exact-consent",
       },
       publicOutputProhibitions: [
@@ -79,23 +114,17 @@ export function createBundleRoot(options: { readme?: string } = {}): string {
     "utf8",
   );
   writeFileSync(join(rootDir, "skills", "sweep-dust", "runtime", "sweep-dust-runtime.mjs"), "export {};\n", "utf8");
-  const registry = Buffer.from("[]\n", "utf8");
-  const keyPair = generateKeyPairSync("ed25519");
-  writeFileSync(join(rootDir, "skills", "sweep-dust", "config", "token-registry.json"), registry);
-  writeFileSync(
-    join(rootDir, "skills", "sweep-dust", "config", "token-registry.json.sig.json"),
-    JSON.stringify({
-      alg: "ed25519",
-      registrySha256: createHash("sha256").update(registry).digest("hex"),
-      registryByteLength: registry.byteLength,
-      signedAtUnixSeconds: 1,
-      signature: sign(null, registry, keyPair.privateKey).toString("base64"),
-    }),
-    "utf8",
+  copyFileSync(
+    join(process.cwd(), "config", "token-registry.json"),
+    join(rootDir, "skills", "sweep-dust", "config", "token-registry.json"),
   );
-  writeFileSync(
+  copyFileSync(
+    join(process.cwd(), "config", "token-registry.json.sig.json"),
+    join(rootDir, "skills", "sweep-dust", "config", "token-registry.json.sig.json"),
+  );
+  copyFileSync(
+    join(process.cwd(), "config", "token-registry-public.pem"),
     join(rootDir, "skills", "sweep-dust", "config", "token-registry-public.pem"),
-    keyPair.publicKey.export({ type: "spki", format: "pem" }),
   );
   const runtimeManifestFiles = [
     "runtime/sweep-dust-runtime.mjs",

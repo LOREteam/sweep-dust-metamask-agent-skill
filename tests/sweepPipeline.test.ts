@@ -7735,6 +7735,564 @@ describe("quote-verified external discovery valuation", () => {
       expect.objectContaining({ diagnosticCode: "discovery_valuation_unverified" }),
     ]);
   });
+
+  it("prunes only failed quoteIds, matches duplicate-symbol outcomes one-to-one, and preserves partially_completed across post-balance checks (M-11)", async () => {
+    const settings = { ...defaultSettings(), minNetProfitUsd: "0" };
+    const duplicateLineaToken = secondLineaToken;
+    const balances = [
+      lineaBalance({ balanceRaw: 250_000_000_000_000_000_000n, usdValue: "1.25" }),
+      lineaBalance({ token: duplicateLineaToken, symbol: "LINEA", balanceRaw: 300_000_000_000_000_000_000n, usdValue: "1.50" }),
+    ];
+    const registry = tokenRegistry([
+      tokenRegistryEntry({ token: duplicateLineaToken, symbol: "LINEA" }),
+    ]);
+    let quoteIndex = 0;
+    const wallet = fakeAgentWallet({
+      quoteSwap: async (input): Promise<AgentWalletQuote> => {
+        quoteIndex += 1;
+        const quoteId = quoteIndex === 1 ? "quote-first-linea" : "quote-second-linea";
+        return {
+          quoteId,
+          fromSymbol: input.fromSymbol,
+          toSymbol: input.toSymbol,
+          fromChainId: input.fromChainId,
+          toChainId: input.toChainId,
+          amount: input.amount,
+          raw: `quoteId: ${quoteId}
+quote:
+  destAssetAmount: "372106937124085"
+  minDestAssetAmount: "370246402438464"
+  feeData:
+    metabridge:
+      usd: "0.01"
+`,
+        };
+      },
+      executeQuote: async (quoteId): Promise<AgentWalletPendingRequest> => ({
+        pollingId: `poll-${quoteId}`,
+        status: "COMPLETED",
+        intent: "Swap completed",
+      }),
+    });
+
+    const reviewed = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: scanner(balances),
+      agentWallet: wallet,
+      tokenRegistry: registry,
+    });
+    const reviewedPlan = internalExecutionPlanForResult(reviewed);
+    expect(reviewedPlan.steps).toHaveLength(2);
+    const firstStep = reviewedPlan.steps[0] as Extract<typeof reviewedPlan.steps[number], { type: "swap" }>;
+    const secondStep = reviewedPlan.steps[1] as Extract<typeof reviewedPlan.steps[number], { type: "swap" }>;
+
+    const executeScanner: BalanceScanner = {
+      scan: async () => balances,
+      tokenBalanceRaw: async ({ token }) =>
+        token.toLowerCase() === firstStep.balance.token.toLowerCase()
+          ? 0n
+          : secondStep.balance.balanceRaw,
+    };
+    const jobStore = new InMemorySweepJobStore(() => 1_000);
+    const result = await runSweepPipeline({
+      mode: "execute",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: true,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: executeScanner,
+      agentWallet: wallet,
+      statusStore: new InMemoryStatusStore(),
+      jobStore,
+      tokenRegistry: registry,
+      tokenRegistryMetadata: signedRegistryMetadata(),
+      tokenRegistryHash: signedRegistryMetadata().sha256,
+      sweepId: "m11-partial-source-verification",
+      previewIntentHash: "c".repeat(64),
+      expectedPreviewHash: previewHash(reviewed.preview),
+      reviewedPlan,
+      reviewedPreview: reviewed.preview,
+      env: {
+        SWEEP_DUST_POST_BALANCE_ATTEMPTS: "1",
+        SWEEP_DUST_POST_BALANCE_DELAY_MS: "0",
+      },
+    });
+
+    expect(result.executionResult).toMatchObject({
+      status: "partially_completed",
+      completedAgentWalletQuoteIds: [firstStep.quote.agentWalletQuoteId],
+      errors: ["post_execution_balance_not_reduced"],
+      assetOutcomes: [
+        expect.objectContaining({
+          status: "completed",
+          estimatedUsdValue: firstStep.balance.usdValue,
+        }),
+        expect.objectContaining({
+          status: "failed",
+          estimatedUsdValue: secondStep.balance.usdValue,
+          reasonCode: "post_execution_balance_not_reduced",
+        }),
+      ],
+    });
+    expect(result.job).toMatchObject({
+      status: "failed",
+      creditedRecoveryQuoteIds: [firstStep.quote.agentWalletQuoteId],
+      balanceVerifiedRecoveryQuoteIds: [],
+    });
+  });
+
+  it("still verifies remaining completed cross-chain destination balance when source verification turns completed into partially_completed (M-11)", async () => {
+    const settings = {
+      ...defaultSettings(),
+      sourceChainIds: [42161, 59144],
+      destinationChainId: 59144,
+      destinationSymbol: "ETH",
+      minNetProfitUsd: "0",
+    };
+    const arb = arbBalance();
+    const linea = lineaBalance();
+    const registry = tokenRegistry([
+      tokenRegistryEntry({
+        chainId: arb.chainId,
+        token: arb.token,
+        symbol: arb.symbol,
+        decimals: arb.decimals,
+      }),
+    ]);
+    let quoteIndex = 0;
+    const wallet = fakeAgentWallet({
+      quoteSwap: async (input): Promise<AgentWalletQuote> => {
+        quoteIndex += 1;
+        const quoteId = `quote-mixed-${quoteIndex}`;
+        return {
+          quoteId,
+          fromSymbol: input.fromSymbol,
+          toSymbol: input.toSymbol,
+          fromChainId: input.fromChainId,
+          toChainId: input.toChainId,
+          amount: input.amount,
+          raw: `quoteId: ${quoteId}
+quote:
+  destAssetAmount: "372106937124085"
+  minDestAssetAmount: "370246402438464"
+  feeData:
+    metabridge:
+      usd: "0.01"
+`,
+        };
+      },
+      executeQuote: async (quoteId): Promise<AgentWalletPendingRequest> => ({
+        pollingId: `poll-${quoteId}`,
+        status: "COMPLETED",
+        intent: "Completed",
+      }),
+    });
+
+    const reviewed = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: scanner([arb, linea], [
+        nativeBalance({ chainId: 42161, amount: "0.01", amountRaw: "10000000000000000", usdValue: "20" }),
+        nativeBalance({ chainId: 59144, amount: "0.01", amountRaw: "10000000000000000", usdValue: "20" }),
+      ]),
+      agentWallet: wallet,
+      tokenRegistry: registry,
+    });
+    const reviewedPlan = internalExecutionPlanForResult(reviewed);
+    const bridgeStep = reviewedPlan.steps.find((step) => step.type === "bridge");
+    expect(bridgeStep).toBeDefined();
+
+    const executeScanner: BalanceScanner = {
+      scan: async () => [arb, linea],
+      scanNativeBalances: async () => [
+        nativeBalance({ chainId: 42161, amount: "0.01", amountRaw: "10000000000000000", usdValue: "20" }),
+        nativeBalance({ chainId: 59144, amount: "0.01", amountRaw: "10000000000000000", usdValue: "20" }),
+      ],
+      tokenBalanceRaw: async ({ chainId }) => (chainId === 42161 ? 0n : linea.balanceRaw),
+    };
+    const result = await runSweepPipeline({
+      mode: "execute",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: true,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: executeScanner,
+      agentWallet: wallet,
+      statusStore: new InMemoryStatusStore(),
+      jobStore: new InMemorySweepJobStore(() => 1_000),
+      tokenRegistry: registry,
+      tokenRegistryMetadata: signedRegistryMetadata(),
+      tokenRegistryHash: signedRegistryMetadata().sha256,
+      sweepId: "m11-dest-after-partial-source",
+      previewIntentHash: "c".repeat(64),
+      expectedPreviewHash: previewHash(reviewed.preview),
+      reviewedPlan,
+      reviewedPreview: reviewed.preview,
+      env: {
+        SWEEP_DUST_POST_BALANCE_ATTEMPTS: "1",
+        SWEEP_DUST_POST_BALANCE_DELAY_MS: "0",
+      },
+    });
+
+    expect(result.executionResult).toMatchObject({
+      status: "failed",
+      completedAgentWalletQuoteIds: [],
+      errors: [
+        "post_execution_balance_not_reduced",
+        "post_execution_destination_balance_not_increased",
+      ],
+    });
+  });
+
+  it("evaluates adaptive admission for metadata-only curated unknown stubs only in include-unknown mode", async () => {
+    const stubToken = "0x00000000000000000000000000000000000000bb" as const;
+    const stubBalance = lineaBalance({
+      token: stubToken,
+      symbol: "STUB",
+      decimals: 6,
+      balanceRaw: 1_000_000n,
+      humanAmount: "1",
+      usdValue: "1.50",
+    });
+    const registry = [
+      tokenRegistryEntry({
+        token: stubToken,
+        symbol: "STUB",
+        decimals: 6,
+        riskLevel: "unknown",
+        riskReasons: ["Metadata-only curated candidate"],
+        executableByDefault: false,
+      }),
+    ];
+    const providerUrls: string[] = [];
+    const providerFetch = async (url: string) => {
+      providerUrls.push(url);
+      if (url.includes("token-pairs")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify([
+            {
+              baseToken: { address: stubToken, symbol: "STUB" },
+              liquidity: { usd: "250000" },
+            },
+          ]),
+        };
+      }
+      if (url.includes("token_security")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            code: 1,
+            result: { [stubToken]: { ...safeGoPlusRiskFields() } },
+          }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => "{}" };
+    };
+    const env = {
+      SWEEP_DUST_ADAPTIVE_ADMISSION_REQUIRED: "true",
+      SWEEP_DUST_ADAPTIVE_ADMISSION_AUTO: "true",
+      SWEEP_DUST_ADAPTIVE_ADMISSION_EXTERNAL_LOOKUP_CONSENT: "SEND_TOKEN_ADDRESSES_TO_EXTERNAL_PROVIDERS",
+    };
+
+    const safeOnly = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings: { ...defaultSettings(), riskMode: "safe-only", minNetProfitUsd: "0" },
+      nowUnixSeconds: 1_000,
+      scanner: scanner([stubBalance]),
+      agentWallet: fakeAgentWallet(),
+      tokenRegistry: registry,
+      env,
+      adaptiveAdmissionProviderFetch: providerFetch,
+    });
+    expect(safeOnly.plan.steps).toEqual([]);
+    expect(safeOnly.plan.skipped).toEqual([
+      expect.objectContaining({ token: stubToken, code: "risk" }),
+    ]);
+
+    const adaptive = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings: { ...defaultSettings(), riskMode: "include-unknown", minNetProfitUsd: "0" },
+      nowUnixSeconds: 1_000,
+      scanner: scanner([stubBalance]),
+      agentWallet: fakeAgentWallet({
+        quoteSwap: async (input) => ({
+          quoteId: "quote-stub-1",
+          fromSymbol: input.fromSymbol,
+          toSymbol: input.toSymbol,
+          fromChainId: input.fromChainId,
+          toChainId: input.toChainId,
+          amount: input.amount,
+          raw: `quoteId: quote-stub-1
+quote:
+  destAssetAmount: "372106937124085"
+  minDestAssetAmount: "370246402438464"
+  feeData:
+    metabridge:
+      usd: "0.01"
+`,
+        }),
+      }),
+      tokenRegistry: registry,
+      env,
+      adaptiveAdmissionProviderFetch: providerFetch,
+    });
+    expect(providerUrls.length).toBeGreaterThan(0);
+    expect(adaptive.plan.steps).toHaveLength(1);
+    expect(adaptive.plan.steps[0]?.quote.agentWalletQuoteId).toBe("quote-stub-1");
+  });
+
+  it("supports ERC-20 destinationToken resolution, direct quoting, self-swap skip, and forbids Stage-2 native bridges", async () => {
+    const arb = arbBalance();
+    const linea = lineaBalance();
+    const usdcToken = "0x176211869ca2b568f2a7d4ee941e073a821ee1ff" as const;
+    const registry = tokenRegistry([
+      tokenRegistryEntry({
+        chainId: arb.chainId,
+        token: arb.token,
+        symbol: arb.symbol,
+        decimals: arb.decimals,
+      }),
+      tokenRegistryEntry({
+        chainId: 59144,
+        token: usdcToken,
+        symbol: "USDC",
+        decimals: 6,
+      }),
+    ]);
+    const quoteInputs: Array<{ toSymbol: string; toAssetId?: string }> = [];
+    const wallet = fakeAgentWallet({
+      quoteSwap: async (input): Promise<AgentWalletQuote> => {
+        quoteInputs.push({
+          toSymbol: input.toSymbol,
+          ...(input.toAssetId ? { toAssetId: input.toAssetId } : {}),
+        });
+        return {
+          quoteId: `quote-${input.fromSymbol}`,
+          fromSymbol: input.fromSymbol,
+          toSymbol: input.toSymbol,
+          ...(input.fromAssetId ? { fromAssetId: input.fromAssetId } : {}),
+          ...(input.toAssetId ? { toAssetId: input.toAssetId } : {}),
+          buyDecimals: 18,
+          fromChainId: input.fromChainId,
+          toChainId: input.toChainId,
+          amount: input.amount,
+          raw: `quoteId: quote-${input.fromSymbol}
+quote:
+  destAssetAmount: "1000000000000000000"
+  minDestAssetAmount: "990000000000000000"
+  feeData:
+    metabridge:
+      usd: "0.01"
+`,
+        };
+      },
+    });
+
+    const result = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings: {
+        ...defaultSettings(),
+        sourceChainIds: [42161, 59144],
+        destinationChainId: 59144,
+        destinationToken: "LINEA",
+        destinationSymbol: "LINEA",
+        minNetProfitUsd: "0",
+        maxTotalFeesUsd: "10",
+      },
+      nowUnixSeconds: 1_000,
+      scanner: scanner([arb, linea], [
+        nativeBalance({ chainId: 42161, amount: "1", usdValue: "2000" }),
+        nativeBalance({ chainId: 59144, amount: "1", usdValue: "2000" }),
+      ]),
+      agentWallet: wallet,
+      tokenRegistry: registry,
+    });
+
+    expect(result.policy.sweepMode).toBe("single-destination");
+    if (result.policy.sweepMode === "single-destination") {
+      expect(result.policy.destinationAsset).toBe(lineaToken);
+      expect(result.policy.destinationSymbol).toBe("LINEA");
+    }
+    expect(quoteInputs).toEqual([
+      {
+        toSymbol: "LINEA",
+        toAssetId: `eip155:59144/erc20:${lineaToken}`,
+      },
+    ]);
+    expect(result.plan.steps).toHaveLength(1);
+    expect(result.plan.steps[0]).toMatchObject({
+      type: "bridge",
+      quote: {
+        buyToken: lineaToken,
+        buySymbol: "LINEA",
+        buyDecimals: 18,
+      },
+    });
+    expect(result.plan.skipped).toContainEqual(expect.objectContaining({
+      chainId: 59144,
+      token: lineaToken,
+      code: "unsupported",
+    }));
+
+    await expect(runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings: {
+        ...defaultSettings(),
+        destinationChainId: 59144,
+        destinationToken: "0x00000000000000000000000000000000000000ff",
+        destinationSymbol: "FAKE",
+      },
+      nowUnixSeconds: 1_000,
+      scanner: scanner([linea]),
+      agentWallet: wallet,
+      tokenRegistry: registry,
+    })).rejects.toMatchObject({
+      code: "INVARIANT_FAILED",
+      details: expect.objectContaining({ field: "destinationToken" }),
+    });
+
+    await expect(runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings: {
+        ...defaultSettings(),
+        destinationChainId: 59144,
+        destinationToken: "LINEA",
+        destinationSymbol: "USDC",
+      },
+      nowUnixSeconds: 1_000,
+      scanner: scanner([linea]),
+      agentWallet: wallet,
+      tokenRegistry: registry,
+    })).rejects.toMatchObject({
+      code: "INVARIANT_FAILED",
+      details: expect.objectContaining({ field: "destinationSymbol" }),
+    });
+  });
+
+  it("enforces maxTotalFeesUsd in planning and fresh execute revalidation", async () => {
+    const settings = {
+      ...defaultSettings(),
+      minNetProfitUsd: "0",
+      maxGasAndFeesUsd: "1",
+      maxTotalFeesUsd: "0.03",
+    };
+    const balances = [
+      lineaBalance(),
+      lineaBalance({ token: secondLineaToken, symbol: "ALT" }),
+    ];
+    const registry = tokenRegistry([
+      tokenRegistryEntry({ token: secondLineaToken, symbol: "ALT" }),
+    ]);
+    let quoteCall = 0;
+    const wallet = fakeAgentWallet({
+      quoteSwap: async (input): Promise<AgentWalletQuote> => {
+        quoteCall += 1;
+        return {
+          quoteId: `quote-cap-${quoteCall}`,
+          fromSymbol: input.fromSymbol,
+          toSymbol: input.toSymbol,
+          fromChainId: input.fromChainId,
+          toChainId: input.toChainId,
+          amount: input.amount,
+          raw: `quoteId: quote-cap-${quoteCall}
+quote:
+  destAssetAmount: "372106937124085"
+  minDestAssetAmount: "370246402438464"
+  feeData:
+    metabridge:
+      usd: "0.02"
+`,
+        };
+      },
+    });
+
+    const quoted = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: scanner(balances),
+      agentWallet: wallet,
+      tokenRegistry: registry,
+    });
+
+    expect(quoted.plan.steps).toHaveLength(1);
+    expect(quoted.plan.skipped).toEqual([
+      expect.objectContaining({
+        code: "policy",
+        diagnosticCode: "policy_fee_cap",
+      }),
+    ]);
+
+    const reviewedPlan = internalExecutionPlanForResult(quoted);
+    const step = reviewedPlan.steps[0] as Extract<typeof reviewedPlan.steps[number], { type: "swap" }>;
+    step.quote.estimatedFeesUsd = "0.04";
+    const driftedPreview = buildSweepPreview(reviewedPlan, {
+      includeRaw: false,
+      guardModePolicyNotice: quoted.preview.guardModePolicy,
+    });
+    const executeQuote = vi.fn(async (): Promise<AgentWalletPendingRequest> => {
+      throw new Error("must not execute above maxTotalFeesUsd");
+    });
+    await expect(runSweepPipeline({
+      mode: "execute",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: true,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: scanner(balances),
+      agentWallet: fakeAgentWallet({ executeQuote }),
+      statusStore: new InMemoryStatusStore(),
+      jobStore: new InMemorySweepJobStore(() => 1_000),
+      tokenRegistry: registry,
+      tokenRegistryMetadata: signedRegistryMetadata(),
+      tokenRegistryHash: signedRegistryMetadata().sha256,
+      sweepId: "execute-batch-fee-cap-reject",
+      previewIntentHash: "c".repeat(64),
+      expectedPreviewHash: previewHash(driftedPreview),
+      reviewedPlan,
+      reviewedPreview: driftedPreview,
+    })).rejects.toMatchObject({
+      code: "PREVIEW_INTENT_INVALID",
+      details: {
+        check: "fresh_fee_token",
+        reasonCode: "fee_cap_exceeded",
+      },
+    });
+    expect(executeQuote).not.toHaveBeenCalled();
+  });
 });
 
 function defaultSettings(): SweepPipelineSettings {

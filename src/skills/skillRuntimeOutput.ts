@@ -38,6 +38,7 @@ const publicPreviewTopLevelFields = [
   "inventoryParity",
   "assets",
   "inventory",
+  "refinement",
   "runtime",
 ] as const;
 

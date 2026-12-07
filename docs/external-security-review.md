@@ -2,18 +2,18 @@
 
 ## Scope For Reviewer
 
-Review the current local Sweep Dust build as a quote-only MetaMask Agent Wallet integration:
+Review the current Sweep Dust build: the repository HTTP/operator build remains quote-only until independently signed full-package authority is verified, while the standalone Skill (`executionMode: "guard-mode-consent-bound"`) supports Guard Mode (`server-wallet` + `guard`) and Encrypted Local BYOK (`byok` + `mnemonicEncrypted: true`) over verified `@metamask/agent-wallet` `8.0.0`:
 
 - Preview binding, expiry, drift detection, and replay resistance.
-- Exact MetaMask Agent Wallet CLI `5.2.0` package verification and command isolation.
+- Exact MetaMask Agent Wallet CLI `8.0.0` package verification (`6.0.0`/`6.1.3` read-only compatible) and command isolation.
 - Isolation between `MM_HOME` and the existing-wallet `SWEEP_DUST_BYOK_MM_HOME` profile.
 - Truthful readiness: `quotePlanReady` is distinct from `executionAuthorityVerified` and `submissionReady`.
-- Zero-spawn behavior while Agent Wallet execution authority is unverified.
-- Token registry, risk evidence, conservative valuation, fee/slippage caps, and unknown-token disclosure.
+- Zero-spawn behavior for the repository HTTP surface while Agent Wallet execution authority is unverified, plus strict Guard Mode / Encrypted Local BYOK gating and hidden terminal password entry in the standalone Skill.
+- Token registry, risk evidence, conservative valuation, profitability-first default (`allowUneconomicSwaps: false`), fee/slippage caps, and unknown-token disclosure.
 - Local API authentication, Host/Origin validation, rate limits, response schemas, and browser rendering.
 - Redaction of wallet/token addresses, quote and polling identifiers, transaction hashes, raw CLI output, calldata, credentials, and provider payloads.
-- Storage-root containment, private permissions, encryption, atomicity, backup, and recovery behavior.
-- Release/package manifests that declare `executionMode: "quote-only"` and `requiresExternalAgentWalletAuthority: true`.
+- Storage-root containment, zero-config `<state-root>/runtime.env`, private permissions, encryption, atomicity, backup, and recovery behavior.
+- Release/package manifests that declare `executionMode: "guard-mode-consent-bound"` and `requiresExternalAgentWalletAuthority: true`, plus pinned Ed25519 token-registry public key verification.
 
 ## Out Of Scope
 
@@ -75,7 +75,7 @@ Successful local checks prove only their named scope. They do not verify Agent W
 - Do not execute real swaps or call `mm swap execute` from this build.
 - Do not expose the local HTTP API beyond localhost.
 - Do not treat `quotePlanReady`, local tests, structural release checks, or read-only runs as production readiness.
-- Do not accept a CLI other than the reviewed `@metamask/agent-wallet` `5.2.0` package.
+- Do not accept an unreviewed CLI; standalone execution requires `@metamask/agent-wallet` `8.0.0` (`6.0.0`/`6.1.3` read-only compatible).
 - Do not trust arbitrary `PATH` shims or workspace cache discovery.
 - Do not let `SWEEP_DUST_BYOK_MM_HOME` overlap the ordinary `MM_HOME` profile.
 - Do not bypass Preview, expiry, account, registry, fee, slippage, risk, or consent bindings.
@@ -85,7 +85,7 @@ Successful local checks prove only their named scope. They do not verify Agent W
 ## Current Residual Risks
 
 - Agent Wallet execution authority is not independently verified; submission is intentionally unavailable.
-- The adapter still depends on CLI `5.2.0` output shape until a typed SDK/API is available.
+- The adapter still depends on CLI `8.0.0` output shape until a typed SDK/API is available.
 - This is a local single-user backend, not a hosted multi-tenant service.
 - Registry signatures and external safety evidence do not prove liquidity or universal token safety.
 - Application-level storage encryption does not replace OS/disk security and may leave documented filesystem/SQLite metadata.

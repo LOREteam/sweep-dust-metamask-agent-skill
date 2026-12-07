@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildReleaseBundle } from "../src/cli/releaseBundle.js";
 import { signReleaseBundle } from "../src/cli/releaseBundleSignature.js";
 import { createBundleRoot } from "./helpers/releaseBundleFixture.js";
+import { safeTestEnv } from "./helpers/safeTestEnv.js";
 
 interface PublisherPolicy {
   trustedReleasePublisherFingerprintsSha256: readonly string[];
@@ -21,7 +23,7 @@ describe("offline publication gate", () => {
     vi.resetModules();
   });
 
-  it("accepts an exact quote-only bundle signed by the compiled trusted publisher", async () => {
+  it("accepts an exact guard-mode-consent-bound bundle signed by the compiled trusted publisher", async () => {
     const fixture = createFixture();
     const signedBundle = signFixture(fixture);
     writePublicationEvidence(fixture, signedBundle);
@@ -40,6 +42,8 @@ describe("offline publication gate", () => {
         fixture.signaturePath,
         "--public-key",
         fixture.publicKeyPath,
+        "--root",
+        fixture.rootDir,
         "--independent-review",
         fixture.reviewAttestationPath,
         "--independent-review-public-key",
@@ -54,7 +58,7 @@ describe("offline publication gate", () => {
     expect(JSON.parse(output)).toEqual({
       ok: true,
       artifactType: "release-bundle",
-      executionMode: "quote-only",
+      executionMode: "guard-mode-consent-bound",
       requiresExternalAgentWalletAuthority: true,
       alg: "ed25519",
       manifestSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
@@ -253,6 +257,32 @@ describe("offline publication gate", () => {
       ],
     })).toThrow("No trusted release publisher fingerprint is compiled into this build");
   });
+  it("prints complete flag usage on --help", () => {
+    const result = spawnSync(process.execPath, [
+      "node_modules/tsx/dist/cli.mjs",
+      "src/publishCheck.ts",
+      "--help",
+    ], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: safeTestEnv(),
+      timeout: 5_000,
+    });
+
+    expect(result.status).toBe(0);
+    for (const flag of [
+      "--bundle",
+      "--signature",
+      "--public-key",
+      "--independent-review",
+      "--independent-review-public-key",
+      "--cross-platform-evidence",
+      "--cross-platform-public-key",
+      "--root",
+    ]) {
+      expect(result.stdout).toContain(flag);
+    }
+  });
 });
 
 async function importWithPolicy(policy: PublisherPolicy) {
@@ -274,6 +304,7 @@ interface TestKey {
 }
 
 interface PublishFixture {
+  rootDir: string;
   bundleDir: string;
   signaturePath: string;
   publicKeyPath: string;
@@ -298,6 +329,7 @@ function createFixture(): PublishFixture {
   const reviewKey = createTestKey(rootDir, "independent-reviewer");
   const matrixKey = createTestKey(rootDir, "cross-platform-evidence");
   return {
+    rootDir,
     bundleDir: bundle.packagePath,
     signaturePath: `${bundle.packagePath}.sig.json`,
     publicKeyPath: publisherKey.publicKeyPath,
