@@ -172,6 +172,79 @@ describe("automatic sweep bounds", () => {
     });
     expect(walletAddress).not.toHaveBeenCalled();
   });
+
+  it("reuses cached balances and nativeBalances in scanInventory, isolates mutations, and forwards tokenBalanceRaw", async () => {
+    const nativeBalances: NativeBalance[] = [
+      {
+        chainId: 8453,
+        symbol: "ETH",
+        amount: "0.0003",
+        usdValue: "0.50",
+        assetId: "eip155:8453/slip44:60",
+        nativePriceUsd: "1500",
+      },
+      {
+        chainId: 59144,
+        symbol: "ETH",
+        amount: "0.0002",
+        usdValue: "0.30",
+        assetId: "eip155:59144/slip44:60",
+        nativePriceUsd: "1500",
+      },
+    ];
+    const scanInventory = vi.fn(async () => ({
+      balances: [dustBalance()],
+      nativeBalances,
+      scanCoverage: {
+        requestedChainIds: [8453],
+        completedChainIds: [8453],
+        failedChainIds: [],
+        uncoveredChainIds: [],
+        complete: true,
+      },
+      inventoryStats: {
+        agentWalletInventoryCount: 3,
+        agentWalletErc20Count: 1,
+        agentWalletNativeCount: 2,
+      },
+    }));
+    const tokenBalanceRaw = vi.fn(async () => 42n);
+    const scanner: BalanceScanner = {
+      scan: async () => {
+        throw new Error("legacy scan must not run");
+      },
+      scanInventory,
+      tokenBalanceRaw,
+    };
+
+    const result = await deriveAutomaticSweepBounds({
+      settings: {
+        ...sweepSettings(),
+        destinationChainId: 59144,
+      },
+      scanner,
+      agentWallet: cacheAgentWalletAddress(mockAgentWallet(vi.fn(async () => account))),
+      env: {},
+      autoMaxTotalSweepUsd: true,
+      autoNativeGasReserveUsd: true,
+    });
+
+    expect(scanInventory).toHaveBeenCalledTimes(1);
+    expect(result.scanner.scanInventory).toBeTypeOf("function");
+
+    const first = await result.scanner.scanInventory!(account, [8453], [59144], "25");
+    expect(scanInventory).toHaveBeenCalledTimes(1);
+    expect(first.balances).toHaveLength(1);
+    expect(first.nativeBalances).toEqual([nativeBalances[1]]);
+    first.nativeBalances![0]!.usdValue = "999";
+
+    const second = await result.scanner.scanInventory!(account, [8453], [8453, 59144], "25");
+    expect(scanInventory).toHaveBeenCalledTimes(1);
+    expect(second.nativeBalances).toEqual(nativeBalances);
+
+    await expect(result.scanner.tokenBalanceRaw!({ chainId: 8453, token, account })).resolves.toBe(42n);
+    expect(tokenBalanceRaw).toHaveBeenCalledTimes(1);
+  });
 });
 
 function sweepSettings(): SweepPipelineSettings {

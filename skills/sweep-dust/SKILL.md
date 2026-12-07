@@ -27,7 +27,7 @@ Use the routing tables to load the relevant reference or workflow before acting.
 | Scan balances without requesting quotes | `node <skill>/scripts/sweep-dust.mjs inventory ...` | [contract.md](references/contract.md) |
 | Build a read-only sweep preview from one short request or explicit flags | `node <skill>/scripts/sweep-dust.mjs preview --intent "<request>" --allow-external-token-risk-lookup` | [contract.md](references/contract.md) |
 | Include or exclude reviewed assets and build a fresh quoted Preview | `node <skill>/scripts/sweep-dust.mjs refine ...` | [contract.md](references/contract.md) |
-| Mint a one-time, 5-minute `consentProof` after explicit user approval | `node <skill>/scripts/sweep-dust.mjs consent` | [contract.md](references/contract.md) |
+| Mint a one-time, 5-minute `consentProof` after explicit user approval | `node <skill>/scripts/sweep-dust.mjs consent --confirm EXECUTE_REAL_SWAPS` | [contract.md](references/contract.md) |
 | Submit an explicitly consented Preview sequential chain-by-chain | `node <skill>/scripts/sweep-dust.mjs execute --consent-proof <proof>` | [contract.md](references/contract.md) |
 | Read safe job status and reconcile active/MFA-pending requests | `node <skill>/scripts/sweep-dust.mjs status --sweep-id <id>` | [contract.md](references/contract.md) |
 | Confirm execution boundaries and risk gates | Skill safety rules | [safety.md](references/safety.md) |
@@ -76,7 +76,7 @@ The runtime deterministically translates `--intent` into canonical flags (`--swe
 ## Output & Policy Rules
 
 - **Profitability-first default:** `--allow-uneconomic-swaps` defaults to `false` (strictly positive net USD required). Set `--allow-uneconomic-swaps true` (or explicit cleanup phrasing) only when the user wants zero-net cleanup within fee/slippage limits.
-- **Ordinary controls:** source scope, sweep mode, destination chain/token only for `single-destination`, per-token threshold (default `100` USD, max `1000` USD), maximum fee per operation, total fee cap (`--max-total-fees-usd`, default `10` USD, max `100` USD), and maximum slippage (default `0.5%`, max `10%`, single retry at selected max when higher than `0.5%`).
+- **Ordinary controls:** source scope, sweep mode, destination chain/token only for `single-destination`, per-token threshold (default `100` USD, max `1000` USD), maximum fee per operation, total fee cap (`--max-total-fees-usd`, default `10` USD, max `100` USD), and maximum slippage (starts at `0.5%`, auto-ladders up to `5%` by default when omitted, max `10%`).
 - **4-stage `skill.flow`:** `["inventory_scan", "preview", "bounded_consent", "chain_by_chain_execution"]`, with bounded read-only concurrency `4`.
 - **Complete review surface:** Inventory selection displays up to 50 rows (<32 KB); quoted `preview` and `refine` include all selected and blocked rows through the shared 512-row `assets` cap (<400 KB) with opaque `selectionId` values.
 - **No secret/internal exposure:** Display symbols only beside chain, `assetType`, and opaque `selectionId`. Never expose wallet addresses, token addresses, quote ids, polling ids, transaction hashes, calldata, `previewHash`, `tokenRegistryHash`, `previewIntentToken`, raw Agent Wallet output, raw provider payloads, or passwords/keys.
@@ -93,7 +93,7 @@ Never store, log, display, or ask the user to paste private keys, mnemonics, rec
 1. `inventory` runs a fast read-only balance scan (concurrency `4`) without requesting swap quotes.
 2. User reviews and optionally excludes/includes rows via opaque `selectionId`s.
 3. `refine` (or direct `preview`) builds a fresh quoted read-only Preview bound to the installed runtime SHA-256 and signed token registry.
-4. Only after the user explicitly reviews and approves that exact Preview: call `consent` to obtain a one-time 5-minute `consentProof`, then call `execute` with `--consent-proof <proof>`.
+4. Only after the user explicitly reviews and approves that exact Preview: call `consent --confirm EXECUTE_REAL_SWAPS` to obtain a one-time 5-minute `consentProof`, then call `execute` with `--consent-proof <proof>`.
 5. An expired quote always requires a fresh Preview and fresh exact consent; prior consent never carries over.
 
 ## Safety Rules

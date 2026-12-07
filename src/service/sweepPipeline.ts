@@ -1423,10 +1423,25 @@ async function assertFreshReviewedNativeState(
     );
   }
 
+  const localGasSufficiencyChainIds = new Set(plan.localGasSufficiencyChainIds ?? []);
   const dependentFeesUsdByChain = tokenStepUsdTotalsBySourceChain(tokenSteps, (step) => step.quote.estimatedFeesUsd);
   for (const [chainId, dependentFeesUsd] of dependentFeesUsdByChain) {
+    const projectedChainUsd = projectedUsd.get(chainId) ?? "0";
+    if (localGasSufficiencyChainIds.has(chainId)) {
+      const bufferedDependentFeesUsd = addDecimalStrings(
+        dependentFeesUsd,
+        multiplyDecimalByPercent(dependentFeesUsd, "25"),
+      );
+      if (
+        compareDecimalStrings(projectedChainUsd, "0") <= 0 ||
+        compareDecimalStrings(projectedChainUsd, bufferedDependentFeesUsd) <= 0
+      ) {
+        throw freshNativeBalanceError("balance_or_reserve_changed");
+      }
+      continue;
+    }
     const requiredPreExecutionUsd = addDecimalStrings(reserveUsd, dependentFeesUsd);
-    if (compareDecimalStrings(projectedUsd.get(chainId) ?? "0", requiredPreExecutionUsd) < 0) {
+    if (compareDecimalStrings(projectedChainUsd, requiredPreExecutionUsd) < 0) {
       throw freshNativeBalanceError("balance_or_reserve_changed");
     }
   }
@@ -2117,6 +2132,7 @@ async function addNativeGasTopUps({
     }
   }
   const topUpsByTargetChainId = new Map<number, GasTopUpStep>();
+  const localGasSufficiencyChainIds = new Set<number>();
   const blockedTargetChainReasons = new Map<number, {
     reason: string;
     diagnosticCode?: SweepPlan["skipped"][number]["diagnosticCode"];
@@ -2250,6 +2266,10 @@ async function addNativeGasTopUps({
             topUp.step.quote.estimatedFeesUsd,
           );
         }
+      } else if (topUp.status === "not_needed") {
+        if (topUp.localGasSufficiency) {
+          localGasSufficiencyChainIds.add(targetChainId);
+        }
       } else if (topUp.status === "blocked") {
         blockedTargetChainReasons.set(targetChainId, {
           reason: topUp.reason,
@@ -2310,11 +2330,21 @@ async function addNativeGasTopUps({
     }));
   }
 
+  const retainedLocalGasSufficiencyChainIds = [...localGasSufficiencyChainIds]
+    .filter((chainId) => steps.some((step) =>
+      (step.type === "swap" || step.type === "bridge") && step.quote.chainId === chainId
+    ))
+    .sort((left, right) => left - right);
+  const { localGasSufficiencyChainIds: _ignoredLocalGasChains, ...basePlan } = plan;
+
   return {
-    ...plan,
+    ...basePlan,
     steps,
     skipped,
     expectedNetProfitUsd: executableStepsNetUsd(steps),
+    ...(retainedLocalGasSufficiencyChainIds.length > 0
+      ? { localGasSufficiencyChainIds: retainedLocalGasSufficiencyChainIds }
+      : {}),
   };
 }
 
@@ -2787,7 +2817,7 @@ async function quoteNativeGasTopUpForChain({
   recipient: HexAddress;
 }): Promise<
   | { status: "quoted"; step: GasTopUpStep }
-  | { status: "not_needed" }
+  | { status: "not_needed"; localGasSufficiency?: boolean }
   | { status: "blocked"; reason: string; diagnosticCode: SweepPlan["skipped"][number]["diagnosticCode"] }
 > {
   const currentNative = nativeBalances.find((balance) => balance.chainId === targetChainId);
@@ -2921,6 +2951,16 @@ async function quoteNativeGasTopUpForChain({
           ? "preview_deadline"
           : "policy_native_gas_top_up_quote_unavailable",
       };
+    }
+  }
+
+  if (currentNative && compareDecimalStrings(currentNative.usdValue, "0") > 0) {
+    const bufferedDependentFeesUsd = addDecimalStrings(
+      dependentFeesUsd,
+      multiplyDecimalByPercent(dependentFeesUsd, "25"),
+    );
+    if (compareDecimalStrings(currentNative.usdValue, bufferedDependentFeesUsd) > 0) {
+      return { status: "not_needed", localGasSufficiency: true };
     }
   }
 

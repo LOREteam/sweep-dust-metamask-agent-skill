@@ -105,4 +105,45 @@ describe("agentWallet readiness and BYOK disk check", () => {
     expect(agentWalletExecutionReadiness(true, "byok", "guard", env, "true").executionReady).toBe(true);
     expect(agentWalletExecutionReadiness(true, "byok", "unknown", env, "true").executionReady).toBe(true);
   });
+
+  it("supports @metamask/agent-wallet 8.0.0 serialized encrypted vault in mnemonic.json and rejects plaintext/incomplete payloads", () => {
+    const root = mkdtempSync(join(tmpdir(), "sweep-readiness-v8-"));
+    const byokHome = join(root, "byok");
+    mkdirSync(join(byokHome, ".metamask"), { recursive: true });
+    const mnemonicPath = join(byokHome, ".metamask", "mnemonic.json");
+    const validVault = JSON.stringify({
+      data: "ciphertext",
+      iv: "iv-base64",
+      salt: "salt-base64",
+      keyMetadata: { algorithm: "PBKDF2", params: { iterations: 600000 } },
+    });
+
+    writeFileSync(mnemonicPath, JSON.stringify({ schemaVersion: 1, data: { encrypted: validVault } }), "utf8");
+    expect(isByokMnemonicEncryptedOnDisk({ MM_HOME: byokHome }, { useActiveProfile: true })).toBe(true);
+
+    writeFileSync(mnemonicPath, JSON.stringify({ schemaVersion: 1, data: { plaintext: "word1 word2" } }), "utf8");
+    expect(isByokMnemonicEncryptedOnDisk({ MM_HOME: byokHome }, { useActiveProfile: true })).toBe(false);
+
+    writeFileSync(mnemonicPath, JSON.stringify({ data: { mnemonic: "word1 word2" } }), "utf8");
+    expect(isByokMnemonicEncryptedOnDisk({ MM_HOME: byokHome }, { useActiveProfile: true })).toBe(false);
+
+    writeFileSync(mnemonicPath, JSON.stringify({ data: { encrypted: validVault, plaintext: "word1 word2" } }), "utf8");
+    expect(isByokMnemonicEncryptedOnDisk({ MM_HOME: byokHome }, { useActiveProfile: true })).toBe(false);
+
+    writeFileSync(mnemonicPath, JSON.stringify({ data: { encrypted: validVault, mnemonic: "word1 word2" } }), "utf8");
+    expect(isByokMnemonicEncryptedOnDisk({ MM_HOME: byokHome }, { useActiveProfile: true })).toBe(false);
+
+    for (const incomplete of [
+      { data: "ciphertext", iv: "iv-base64" },
+      { data: "ciphertext", salt: "salt-base64" },
+      { iv: "iv-base64", salt: "salt-base64" },
+    ]) {
+      writeFileSync(
+        mnemonicPath,
+        JSON.stringify({ schemaVersion: 1, data: { encrypted: JSON.stringify(incomplete) } }),
+        "utf8",
+      );
+      expect(isByokMnemonicEncryptedOnDisk({ MM_HOME: byokHome }, { useActiveProfile: true })).toBe(false);
+    }
+  });
 });

@@ -7,8 +7,10 @@ import {
 } from "../src/agentWallet/swapStatusParser.js";
 
 describe("swapStatusParser", () => {
-  it("parses one bounded Agent Wallet status and normalizes COMPLETE", () => {
+  it("parses one bounded Agent Wallet status and normalizes COMPLETE and SUBMITTED", () => {
     expect(parseSwapStatusState("ok: true\nstatus: COMPLETE\n")).toBe("COMPLETED");
+    expect(parseSwapStatusState("ok: true\nstatus: SUBMITTED\n")).toBe("BROADCASTED");
+    expect(parseSwapStatusState("ok: true\ndata:\n  status: submitted\n  transactions:\n    - kind: trade\n      status: submitted\n")).toBe("BROADCASTED");
     expect(parseSwapStatusState("status: BROADCASTED\n")).toBe("BROADCASTED");
     expect(parseSwapStatusState("requestStatus: awaiting_mfa\n")).toBe("AWAITING_MFA");
     expect(parseSwapStatusState("swapStatus: confirmed\n")).toBe("CONFIRMED");

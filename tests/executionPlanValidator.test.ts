@@ -851,6 +851,47 @@ describe("execution plan validator", () => {
       details: expect.objectContaining({ check: "route" }),
     }));
   });
+
+  it("rejects out-of-scope, duplicate, or gas-top-up-conflicting localGasSufficiencyChainIds", () => {
+    const outOfScope = sweepPlan({
+      localGasSufficiencyChainIds: [59144],
+    });
+    expect(() => validateExecutableSweepPlan(outOfScope, 1_500)).toThrow(expect.objectContaining({
+      code: "EXECUTION_FAILED",
+    }));
+
+    const duplicate = sweepPlan({
+      policy: sweepPolicy({ sourceChainIds: [1] }),
+      localGasSufficiencyChainIds: [1, 1],
+    });
+    expect(() => validateExecutableSweepPlan(duplicate, 1_500)).toThrow(expect.objectContaining({
+      code: "EXECUTION_FAILED",
+    }));
+
+    const conflictingTopUp = sweepPlan({
+      policy: sweepPolicy({
+        sourceChainIds: [1, 10],
+        nativeGasFundingChainIds: [1, 10],
+        destinationChainId: 1,
+      }),
+      localGasSufficiencyChainIds: [10],
+      steps: [
+        nativeRouteStep({
+          type: "gas_top_up",
+          sourceChainId: 1,
+          destinationChainId: 10,
+        }),
+        swapStep({
+          chainId: 10,
+          balance: dustBalance({ chainId: 10 }),
+          quote: normalizedQuote({ chainId: 10 }),
+        }),
+      ],
+    });
+    expect(() => validateExecutableSweepPlan(conflictingTopUp, 1_500)).toThrow(expect.objectContaining({
+      code: "EXECUTION_FAILED",
+    }));
+  });
 });
 
 function sweepPlan(overrides: Partial<SweepPlan> = {}): SweepPlan {

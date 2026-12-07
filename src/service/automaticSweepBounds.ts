@@ -266,7 +266,24 @@ function scannerWithCachedInventory(scanner: BalanceScanner, cache: {
     ...(cache.snapshot.inventoryStats ? { inventoryStats: cloneInventoryStats(cache.snapshot.inventoryStats) } : {}),
   });
 
+  const cachedNativeChainSet = new Set(cache.nativeChainIds);
+  const canServeNativeFromCache = (account: HexAddress, nativeChainIds: number[]) =>
+    Boolean(
+      cache.nativeBalances &&
+      account.toLowerCase() === cache.account.toLowerCase() &&
+      nativeChainIds.every((chainId) => cachedNativeChainSet.has(chainId)),
+    );
+  const clonedCachedNativeBalances = (nativeChainIds: number[]): NativeBalance[] => {
+    const requestedSet = new Set(nativeChainIds);
+    return (cache.nativeBalances ?? [])
+      .filter((balance) => requestedSet.has(balance.chainId))
+      .map((balance) => ({ ...balance }));
+  };
+
   return {
+    ...(scanner.tokenBalanceRaw
+      ? { tokenBalanceRaw: (input) => scanner.tokenBalanceRaw!(input) }
+      : {}),
     scan: async (account, chainIds, maxDustUsdPerToken, options) => {
       if (exactScan(account, chainIds, maxDustUsdPerToken)) {
         currentCoverage = cloneCoverage(cache.snapshot.scanCoverage);
@@ -299,13 +316,62 @@ function scannerWithCachedInventory(scanner: BalanceScanner, cache: {
       currentStats = cloneInventoryStats(snapshot.inventoryStats);
       return cloneSnapshot(snapshot);
     },
+    ...(scanner.scanInventory || cache.nativeBalances
+      ? {
+        scanInventory: async (account, chainIds, nativeChainIds, maxDustUsdPerToken, options) => {
+          const nativeFromCache = canServeNativeFromCache(account, nativeChainIds);
+          if (!exactScan(account, chainIds, maxDustUsdPerToken) && !nativeFromCache && scanner.scanInventory) {
+            const snapshot = await scanner.scanInventory(
+              account,
+              chainIds,
+              nativeChainIds,
+              maxDustUsdPerToken,
+              options,
+            );
+            currentCoverage = cloneCoverage(snapshot.scanCoverage);
+            currentStats = cloneInventoryStats(snapshot.inventoryStats);
+            return {
+              ...cloneSnapshot(snapshot),
+              ...(snapshot.nativeBalances
+                ? { nativeBalances: snapshot.nativeBalances.map((balance) => ({ ...balance })) }
+                : {}),
+            };
+          }
+          let balancesSnapshot: BalanceScanSnapshot;
+          if (exactScan(account, chainIds, maxDustUsdPerToken)) {
+            currentCoverage = cloneCoverage(cache.snapshot.scanCoverage);
+            currentStats = cloneInventoryStats(cache.snapshot.inventoryStats);
+            balancesSnapshot = cachedSnapshot();
+          } else {
+            const snapshot = scanner.scanSnapshot
+              ? await scanner.scanSnapshot(account, chainIds, maxDustUsdPerToken, options)
+              : legacySnapshot(
+                scanner,
+                await scanner.scan(account, chainIds, maxDustUsdPerToken, options),
+              );
+            currentCoverage = cloneCoverage(snapshot.scanCoverage);
+            currentStats = cloneInventoryStats(snapshot.inventoryStats);
+            balancesSnapshot = cloneSnapshot(snapshot);
+          }
+          const nativeBalances = nativeFromCache
+            ? clonedCachedNativeBalances(nativeChainIds)
+            : scanner.scanNativeBalances
+              ? (await scanner.scanNativeBalances(account, nativeChainIds, options)).map((balance) => ({ ...balance }))
+              : undefined;
+          return {
+            ...balancesSnapshot,
+            ...(nativeBalances ? { nativeBalances } : {}),
+          };
+        },
+      }
+      : {}),
     ...(scanner.scanNativeBalances
       ? {
         scanNativeBalances: async (account: HexAddress, chainIds: number[], options?: { signal?: AbortSignal }) =>
           cache.nativeBalances &&
           account.toLowerCase() === cache.account.toLowerCase() &&
           sameChains(chainIds, cache.nativeChainIds)
-            ? [...cache.nativeBalances]
+            ? cache.nativeBalances.map((balance) => ({ ...balance }))
             : scanner.scanNativeBalances!(account, chainIds, options),
       }
       : {}),

@@ -47,7 +47,7 @@ node <skill-directory>/scripts/sweep-dust.mjs preview --intent "collect dust fro
 node <skill-directory>/scripts/sweep-dust.mjs preview --sweep-mode single-destination --source-chains all-supported --destination-chain 8453 --destination-token USDC --max-per-token-usd 100 --max-slippage 0.5 --max-fee-per-operation-usd 1 --max-total-fees-usd 10
 ```
 
-Ordinary controls are source scope, sweep mode, destination chain/token only for `single-destination`, per-token threshold (default `100` USD, cap `1000` USD), maximum slippage (default `0.5%`, cap `10%`, single retry at selected max when higher than `0.5%`), maximum fee per operation, and `--max-total-fees-usd` (default `10` USD, cap `100` USD). **Profitability-first is the default:** `--allow-uneconomic-swaps` defaults to `false` (strictly positive net USD required). Pass `--allow-uneconomic-swaps true` only when opting into zero-net cleanup within fee/slippage caps.
+Ordinary controls are source scope, sweep mode, destination chain/token only for `single-destination`, per-token threshold (default `100` USD, cap `1000` USD), maximum slippage (starts at `0.5%`, auto-ladders up to `5%` by default when omitted, cap `10%`), maximum fee per operation, and `--max-total-fees-usd` (default `10` USD, cap `100` USD). **Profitability-first is the default:** `--allow-uneconomic-swaps` defaults to `false` (strictly positive net USD required). Pass `--allow-uneconomic-swaps true` only when opting into zero-net cleanup within fee/slippage caps.
 
 `--intent` is deterministic and fail-closed across 12+ languages (up to 500 chars: EN, RU, ZH-CN/ZH-TW, ES, FR, DE, PT, IT, UK, TR, PL, JA, KO). It never treats a token symbol such as `ETH` alone as a destination network and never inserts hidden defaults. Ambiguous intents fail closed with bounded clarification metadata (such as `ambiguous_any_destination`) preserving already-extracted flags so the agent can ask one targeted question. Conflicts with explicit flags fail closed before runtime setup.
 
@@ -75,7 +75,7 @@ Supports `--exclude-selection-ids` or `--include-selection-ids` (never both), op
 1. After the user reviews and explicitly approves a fresh quoted Preview, invoke `consent`:
 
 ```bash
-node <skill-directory>/scripts/sweep-dust.mjs consent
+node <skill-directory>/scripts/sweep-dust.mjs consent --confirm EXECUTE_REAL_SWAPS
 ```
 
 This verifies the local session, binds the exact Preview, and returns a one-time 5-minute `consentProof`.

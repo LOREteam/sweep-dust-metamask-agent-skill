@@ -1392,6 +1392,51 @@ data:
     ]);
   });
 
+  it("handles @metamask/agent-wallet 8.0.0 BYOK status: submitted without pollingId (in-flight and immediate COMPLETE)", async () => {
+    const byokSubmittedOutput = `ok: true
+data:
+  quoteId: quote-byok-1
+  status: submitted
+  transactions:
+    - kind: approval
+      txHash: 0x1111111111111111111111111111111111111111111111111111111111111111
+      chainId: 43114
+    - kind: trade
+      txHash: 0x2222222222222222222222222222222222222222222222222222222222222222
+      chainId: 43114
+  route: sequential
+  gasIncluded: false
+  gasIncluded7702: false
+`;
+    const inFlightRunner = new FakeCommandRunner([
+      ...controlledExecutionCapabilityResults(),
+      { stdout: byokSubmittedOutput, stderr: "", exitCode: 0 },
+      { stdout: "ok: true\ndata:\n  status: SUBMITTED\n", stderr: "", exitCode: 0 },
+    ]);
+    const inFlightAdapter = new AgentWalletAdapter(inFlightRunner, { allowControlledExecution: true });
+    await expect(inFlightAdapter.executeQuote("quote-byok-1", validExecuteBinding())).resolves.toMatchObject({
+      status: "BROADCASTED",
+    });
+
+    const settledRunner = new FakeCommandRunner([
+      ...controlledExecutionCapabilityResults(),
+      {
+        stdout: byokSubmittedOutput,
+        stderr: "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\\win\\async.c, line 94\n",
+        exitCode: 3221226505,
+      },
+      {
+        stdout: "ok: true\ndata:\n  status: COMPLETE\n  transactions:\n    - kind: trade\n      status: confirmed\n",
+        stderr: "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\\win\\async.c, line 94\n",
+        exitCode: 3221226505,
+      },
+    ]);
+    const settledAdapter = new AgentWalletAdapter(settledRunner, { allowControlledExecution: true });
+    await expect(settledAdapter.executeQuote("quote-byok-1", validExecuteBinding())).resolves.toMatchObject({
+      status: "COMPLETED",
+    });
+  });
+
   it("fails closed before execute when the CLI command contract drifts", async () => {
     const runner = new FakeCommandRunner([
       { stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n", stderr: "", exitCode: 0 },

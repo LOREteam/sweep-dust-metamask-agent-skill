@@ -903,6 +903,30 @@ quote:
     expect(fake.calls.map((call) => call.slippagePercent)).toEqual(["0.5"]);
   });
 
+  it("steps up the slippage ladder on destinationAmount validation failure and stops at the lowest passing slippage", async () => {
+    const fake = new FakeAgentWallet([
+      new SweepDustError(
+        "MetaMask Agent Wallet all-quotes output is invalid",
+        "AGENT_WALLET_PARSE_FAILED",
+        { field: "destinationAmount" },
+      ),
+      new SweepDustError(
+        "MetaMask Agent Wallet all-quotes output is invalid",
+        "AGENT_WALLET_PARSE_FAILED",
+        { field: "destinationAmount" },
+      ),
+      agentWalletQuote({ quoteId: "quote-at-2-percent" }),
+      agentWalletQuote({ quoteId: "must-not-be-requested" }),
+    ]);
+    const engine = new QuoteEngine(fake, () => 1_700_000_000_000, "0.5", "5");
+
+    const quote = await engine.quote(dustBalance(), sweepPolicy());
+
+    expect(fake.calls.map((call) => call.slippagePercent)).toEqual(["0.5", "1", "2"]);
+    expect(quote.agentWalletQuoteId).toBe("quote-at-2-percent");
+    expect(quote.slippagePercent).toBe("2");
+  });
+
   it("passes Preview cancellation to Agent Wallet and does not retry at higher slippage", async () => {
     const controller = new AbortController();
     const calls: string[] = [];

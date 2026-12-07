@@ -143,6 +143,19 @@ export function validateExecutableSweepPlan(
     );
   }
 
+  if (plan.localGasSufficiencyChainIds !== undefined) {
+    for (const chainId of plan.localGasSufficiencyChainIds) {
+      assert(
+        !gasTopUpTargetChainIds.has(chainId),
+        "Executable plan cannot combine local gas sufficiency with a gas top-up on the same chain",
+      );
+      assert(
+        !nativeBridgeSourceChainIds.has(chainId),
+        "Executable plan cannot combine local gas sufficiency with a native bridge sourced from the same chain",
+      );
+    }
+  }
+
   validateSourceNativeConsolidation(plan);
 
 }
@@ -179,6 +192,23 @@ function validateSweepPlanEnvelope(plan: SweepPlan): void {
   assert(typeof plan.expectedDestinationAmountRaw === "bigint" && plan.expectedDestinationAmountRaw >= 0n, "Executable sweep plan destination amount is invalid");
   assert(isBoundedUnsignedDecimalString(plan.expectedNetProfitUsd), "Executable sweep plan net value is invalid");
   validatePolicyEnvelope(plan.policy);
+  if (plan.localGasSufficiencyChainIds !== undefined) {
+    assert(
+      Array.isArray(plan.localGasSufficiencyChainIds),
+      "Executable sweep plan local gas sufficiency chains are invalid",
+    );
+    const seenLocalGasChains = new Set<number>();
+    for (const chainId of plan.localGasSufficiencyChainIds) {
+      assert(
+        Number.isSafeInteger(chainId) &&
+          chainId > 0 &&
+          plan.policy.sourceChainIds.includes(chainId) &&
+          !seenLocalGasChains.has(chainId),
+        "Executable sweep plan local gas sufficiency chains are invalid",
+      );
+      seenLocalGasChains.add(chainId);
+    }
+  }
 }
 
 function validateExecuteBinding(plan: SweepPlan, binding: AgentWalletExecuteBinding): void {

@@ -382,6 +382,7 @@ export interface SweepPlan {
   skipped: SkipReason[];
   expectedDestinationAmountRaw: bigint;
   expectedNetProfitUsd: UsdAmountString;
+  localGasSufficiencyChainIds?: number[];
   sourceNativeFallbackDiagnostics?: SourceNativeFallbackDiagnostics;
 }
 

@@ -168,10 +168,41 @@ export function isByokMnemonicEncryptedOnDisk(
     if (typeof data !== "object" || data === null || Array.isArray(data)) {
       return false;
     }
-    return (data as { encrypted?: unknown }).encrypted === true;
+    return isEncryptedByokMnemonicData(data as Record<string, unknown>);
   } catch {
     return false;
   }
+}
+
+function isEncryptedByokMnemonicData(data: Record<string, unknown>): boolean {
+  if (hasNonEmptyString(data["plaintext"]) || hasNonEmptyString(data["mnemonic"])) {
+    return false;
+  }
+  const encrypted = data["encrypted"];
+  if (encrypted === true) {
+    return true;
+  }
+  if (typeof encrypted !== "string" || encrypted.trim().length === 0) {
+    return false;
+  }
+  try {
+    const vault = JSON.parse(encrypted) as unknown;
+    if (typeof vault !== "object" || vault === null || Array.isArray(vault)) {
+      return false;
+    }
+    const record = vault as Record<string, unknown>;
+    return (
+      hasNonEmptyString(record["data"]) &&
+      hasNonEmptyString(record["iv"]) &&
+      hasNonEmptyString(record["salt"])
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isTruthyCliField(value: string | undefined): boolean {

@@ -1646,6 +1646,131 @@ export function inspectSqliteIntegrity(sqlitePath: string): SqliteIntegrityState
   }
 }
 
+export type SqliteRuntimeReadiness =
+  | {
+    ok: true;
+    state: "missing" | "empty" | "ready";
+  }
+  | {
+    ok: false;
+    state: "integrity_failed" | "migration_required" | "schema_incompatible" | "key_mismatch";
+    reasonCode:
+      | "sqlite_integrity_failed"
+      | "sqlite_schema_migration_required"
+      | "sqlite_schema_incompatible"
+      | "sqlite_encryption_key_mismatch";
+    recoveryAction:
+      | "run_storage_schema_migration"
+      | "archive_or_migrate_local_sqlite_state"
+      | "archive_or_restore_local_sqlite_state";
+  };
+
+export function inspectSqliteRuntimeReadiness(
+  sqlitePath: string,
+  encryptionKey?: string,
+): SqliteRuntimeReadiness {
+  try {
+    if (!existsSync(sqlitePath)) {
+      return { ok: true, state: "missing" };
+    }
+    const directoryStats = lstatSync(dirname(sqlitePath));
+    const databaseStats = lstatSync(sqlitePath);
+    if (
+      !directoryStats.isDirectory() ||
+      directoryStats.isSymbolicLink() ||
+      !databaseStats.isFile() ||
+      databaseStats.isSymbolicLink()
+    ) {
+      return {
+        ok: false,
+        state: "integrity_failed",
+        reasonCode: "sqlite_integrity_failed",
+        recoveryAction: "archive_or_restore_local_sqlite_state",
+      };
+    }
+    const sqlite = loadSqliteModule();
+    const db = new sqlite.DatabaseSync(sqlitePath, { readOnly: true });
+    try {
+      assertSqliteQuickCheck(db);
+      const schemaVersion = readSqliteUserVersion(db);
+      if (schemaVersion === 0 && !hasAnySqliteUserTable(db)) {
+        return { ok: true, state: "empty" };
+      }
+      if (schemaVersion === 0 && hasRecognizedSweepDustSchema(db)) {
+        return {
+          ok: false,
+          state: "migration_required",
+          reasonCode: "sqlite_schema_migration_required",
+          recoveryAction: "run_storage_schema_migration",
+        };
+      }
+      if (schemaVersion !== currentSqliteSchemaVersion) {
+        return {
+          ok: false,
+          state: "schema_incompatible",
+          reasonCode: "sqlite_schema_incompatible",
+          recoveryAction: "archive_or_migrate_local_sqlite_state",
+        };
+      }
+      try {
+        assertCurrentSqliteSchema(db);
+      } catch {
+        return {
+          ok: false,
+          state: "schema_incompatible",
+          reasonCode: "sqlite_schema_incompatible",
+          recoveryAction: "archive_or_migrate_local_sqlite_state",
+        };
+      }
+      const key = encryptionKey?.trim();
+      if (key) {
+        const jobRows = db.prepare(`
+          select sweep_id, idempotency_key, preview_intent_hash, status, updated_at_unix_seconds, job_json, binding_hash
+          from sweep_jobs
+        `).all();
+        for (const row of jobRows) {
+          try {
+            parseJobRow(row, { encryptionKey: key });
+          } catch {
+            return {
+              ok: false,
+              state: "key_mismatch",
+              reasonCode: "sqlite_encryption_key_mismatch",
+              recoveryAction: "archive_or_restore_local_sqlite_state",
+            };
+          }
+        }
+        const auditRows = db.prepare(`
+          select id, sweep_id, timestamp_unix_seconds, event_json, binding_hash
+          from audit_events
+        `).all();
+        for (const row of auditRows) {
+          try {
+            parseAuditEventRow(row, { encryptionKey: key });
+          } catch {
+            return {
+              ok: false,
+              state: "key_mismatch",
+              reasonCode: "sqlite_encryption_key_mismatch",
+              recoveryAction: "archive_or_restore_local_sqlite_state",
+            };
+          }
+        }
+      }
+      return { ok: true, state: "ready" };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return {
+      ok: false,
+      state: "integrity_failed",
+      reasonCode: "sqlite_integrity_failed",
+      recoveryAction: "archive_or_restore_local_sqlite_state",
+    };
+  }
+}
+
 function sqliteIntegrityFailure(): SweepDustError {
   return new SweepDustError(
     "SQLite storage integrity check failed",

@@ -806,7 +806,7 @@ describe("bundled skill runtime CLI", () => {
       destinationSymbol: "ETH",
       maxDustUsdPerToken: "100",
       maxGasAndFeesUsd: "1",
-      maxSlippagePercent: "0.5",
+      maxSlippagePercent: "5",
     });
     expect(capturedEnv).toMatchObject({
       SWEEP_DUST_RISK_MODE: "include-unknown",
@@ -842,7 +842,7 @@ describe("bundled skill runtime CLI", () => {
       destinationSymbol: "ETH",
       maxDustUsdPerToken: "100",
       maxGasAndFeesUsd: "1",
-      maxSlippagePercent: "0.5",
+      maxSlippagePercent: "5",
     });
   });
 
@@ -4460,6 +4460,344 @@ describe("bundled skill runtime CLI", () => {
             reasonCode: "agent_wallet_not_ready",
           },
         },
+      });
+    } finally {
+      authoritySpy.mockRestore();
+    }
+  });
+
+  it("blocks preflight localState when existing state.sqlite requires schema migration or has an encryption key mismatch", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { SqliteSweepJobStore } = await import("../src/storage/sqliteStores.js");
+    const stateRoot = join(temporaryDirectory(), "state");
+    mkdirSync(stateRoot, { recursive: true });
+    const sqlitePath = join(stateRoot, "state.sqlite");
+    const previewDir = join(stateRoot, "previews");
+
+    // 1. Legacy schema user_version = 0 with recognized table
+    const legacyDb = new DatabaseSync(sqlitePath);
+    legacyDb.exec("create table sweep_jobs (sweep_id text primary key)");
+    legacyDb.close();
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "auto",
+      SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY: "current-key-0123456789abcdef0123456789abcdef",
+      SWEEP_DUST_PREVIEW_INTENT_SECRET: "preview-secret-0123456789abcdef0123456789abcdef",
+      SWEEP_DUST_PREVIEW_SESSION_DIR: previewDir,
+      SWEEP_DUST_SQLITE_PATH: sqlitePath,
+      SWEEP_DUST_RUNTIME_BINDING_SHA256: runtimeBindingHash,
+    };
+    const tokenRegistry = signedRegistry();
+    const authoritySpy = vi.spyOn(executionAuthorityModule, "agentWalletExecutionAuthority")
+      .mockReturnValue({ verified: true });
+    try {
+      const legacyReport = await runSkillRuntimePreflight([], {
+        env: baseEnv,
+        tokenRegistry,
+        agentWallet: mockAgentWallet(),
+      });
+      expect(legacyReport).toMatchObject({
+        ready: true,
+        executeReady: false,
+        checks: {
+          localState: {
+            status: "block",
+            encrypted: true,
+            reasonCode: "sqlite_schema_migration_required",
+            recoveryAction: "run_storage_schema_migration",
+          },
+        },
+      });
+
+      // 2. Current v2 DB encrypted with a different key
+      const mismatchRoot = join(temporaryDirectory(), "mismatch-state");
+      mkdirSync(mismatchRoot, { recursive: true });
+      const mismatchSqlitePath = join(mismatchRoot, "state.sqlite");
+      const oldStore = new SqliteSweepJobStore(mismatchSqlitePath, undefined, {
+        encryptionKey: "old-lost-key-0123456789abcdef0123456789abcdef",
+      });
+      oldStore.create({
+        sweepId: "sweep-old-1",
+        mode: "execute",
+        userAccount: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        sourceChainIds: [59144],
+        destinationChainId: 59144,
+        destinationSymbol: "LINEA",
+      });
+      oldStore.close();
+
+      const mismatchReport = await runSkillRuntimePreflight([], {
+        env: {
+          ...baseEnv,
+          SWEEP_DUST_SQLITE_PATH: mismatchSqlitePath,
+          SWEEP_DUST_PREVIEW_SESSION_DIR: join(mismatchRoot, "previews"),
+        },
+        tokenRegistry,
+        agentWallet: mockAgentWallet(),
+      });
+      expect(mismatchReport).toMatchObject({
+        ready: true,
+        executeReady: false,
+        checks: {
+          localState: {
+            status: "block",
+            encrypted: true,
+            reasonCode: "sqlite_encryption_key_mismatch",
+            recoveryAction: "archive_or_restore_local_sqlite_state",
+          },
+        },
+      });
+    } finally {
+      authoritySpy.mockRestore();
+    }
+  });
+
+  it("completes full Russian BYOK 8.0.0 flow (preflight -> preview -> consent -> execute -> status) with real SQLite and AgentWalletAdapter", async () => {
+    const { AgentWalletAdapter } = await import("../src/agentWallet/agentWalletAdapter.js");
+    const { assertOwnedDedicatedStateRoot } = await import("../src/storage/privateLocalPath.js");
+    const root = temporaryDirectory();
+    const mmHome = join(root, "mm-home");
+    const stateRoot = join(root, "state");
+    mkdirSync(join(mmHome, ".metamask"), { recursive: true });
+    mkdirSync(stateRoot, { recursive: true });
+    assertOwnedDedicatedStateRoot(stateRoot);
+    const encryptedVault = JSON.stringify({
+      data: "ciphertext-base64",
+      iv: "iv-base64",
+      salt: "salt-base64",
+      keyMetadata: { algorithm: "PBKDF2", params: { iterations: 600000 } },
+    });
+    writeFileSync(
+      join(mmHome, ".metamask", "mnemonic.json"),
+      JSON.stringify({ schemaVersion: 1, data: { encrypted: encryptedVault } }),
+      "utf8",
+    );
+
+    const activeAddress = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const lineaUsdc = "0x176211869ca2b568f2a7d4ee941e073a821ee1ff";
+    const lineaToken = "0x1789e0043623282d5dcc7f213d703c6d8bafbb04";
+    const quoteId = "quote-byok-linea-usdc-1";
+    let executed = false;
+    let statusCalls = 0;
+
+    const fakeRunner = {
+      async run(_command: string, args: string[]) {
+        const cmd = args.join(" ");
+        if (cmd === "--version") {
+          return { stdout: "@metamask/agent-wallet/8.0.0 win32-x64 node-v24.5.0\n", stderr: "", exitCode: 0 };
+        }
+        if (args.includes("--help")) {
+          const id = args.slice(0, args.indexOf("--help")).join(" ");
+          const usageById: Record<string, { usage: string; flags: string[] }> = {
+            "swap execute": { usage: "mm swap execute --quote-id <id>", flags: ["--quote-id", "--wallet-timeout", "--toon"] },
+            "wallet requests watch": { usage: "mm wallet requests watch <polling-id>", flags: ["--wallet-timeout", "--toon"] },
+            "swap status": { usage: "mm swap status --quote-id <id>", flags: ["--quote-id", "--toon"] },
+            "swap quote": {
+              usage: "mm swap quote --from <t> --to <t> --amount <a> --from-chain-id <c> [--to-chain-id <c>] [--strategy <s>] [--all-quotes]",
+              flags: ["--from", "--to", "--amount", "--from-chain-id", "--to-chain-id", "--slippage", "--strategy", "--all-quotes", "--json", "--toon"],
+            },
+            "transfer": { usage: "mm transfer --token <t> --to <a> --amount <a> --chain-id <c>", flags: ["--token", "--to", "--amount", "--chain-id", "--wallet-timeout", "--toon"] },
+          };
+          const spec = usageById[id] ?? { usage: `mm ${id}`, flags: [] };
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              data: {
+                command: {
+                  id,
+                  usage: spec.usage,
+                  flags: spec.flags.map((long) => ({ long })),
+                },
+                globalFlags: [{ long: "--toon" }, { long: "--json" }],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "auth" && args[1] === "status") {
+          return { stdout: "ok: true\ndata:\n  authenticated: true\n", stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "init" && args[1] === "show") {
+          return { stdout: "ok: true\ndata:\n  walletMode: byok\n  tradingMode: null\n", stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "wallet" && args[1] === "address") {
+          return { stdout: `ok: true\ndata:\n  address: ${activeAddress}\n`, stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "swap" && args[1] === "quote") {
+          const candidate = {
+            quoteId,
+            srcChainId: 59144,
+            destChainId: 59144,
+            srcAssetAmount: "252203",
+            destAssetAmount: "149236377359417671680",
+            minDestAssetAmount: "148490195472620597896",
+            srcAsset: { address: lineaUsdc, chainId: 59144, symbol: "USDC", decimals: 6, assetId: `eip155:59144/erc20:${lineaUsdc}` },
+            destAsset: { address: lineaToken, chainId: 59144, symbol: "LINEA", decimals: 18, assetId: `eip155:59144/erc20:${lineaToken}` },
+            feeData: { metabridge: { amount: "0", asset: { address: lineaUsdc, chainId: 59144, symbol: "USDC", decimals: 6 }, usd: "0" } },
+            networkFee: { amount: "0.00002", symbol: "ETH" },
+            priceData: { totalFromAmountUsd: "0.252203", totalToAmountUsd: "0.253" },
+            slippage: 0.5,
+            gasIncluded: false,
+            gasIncluded7702: false,
+            gasSponsored: false,
+          };
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              data: { quoteId, quote: candidate, allQuotes: [candidate], strategy: ["cost", "speed"] },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "swap" && args[1] === "execute") {
+          executed = true;
+          return {
+            stdout: `ok: true\ndata:\n  quoteId: ${quoteId}\n  status: submitted\n  transactions:\n    - kind: trade\n      txHash: 0x1111111111111111111111111111111111111111111111111111111111111111\n      chainId: 59144\n  route: sequential\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "swap" && args[1] === "status") {
+          statusCalls += 1;
+          // 1st status check inside executeQuote returns SUBMITTED (in-flight), 2nd in status command returns COMPLETE
+          const state = statusCalls === 1 ? "SUBMITTED" : "COMPLETE";
+          return {
+            stdout: `ok: true\ndata:\n  quoteId: ${quoteId}\n  status: ${state}\n  transactions:\n    - kind: trade\n      status: ${state === "COMPLETE" ? "confirmed" : "submitted"}\n      txHash: 0x1111111111111111111111111111111111111111111111111111111111111111\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return { stdout: "ok: true\n", stderr: "", exitCode: 0 };
+      },
+    };
+
+    const adapter = new AgentWalletAdapter(fakeRunner, { allowControlledExecution: true });
+    const env: NodeJS.ProcessEnv = {
+      MM_HOME: mmHome,
+      SWEEP_DUST_RUNTIME_KIND: "skill-bundled",
+      SWEEP_DUST_SOURCE_WALLET_EXECUTION_MODE: "auto",
+      SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY: "e2e-local-state-key-0123456789abcdef0123456789abcdef",
+      SWEEP_DUST_PREVIEW_INTENT_SECRET: "e2e-preview-secret-0123456789abcdef0123456789abcdef",
+      SWEEP_DUST_PREVIEW_SESSION_DIR: join(stateRoot, "previews"),
+      SWEEP_DUST_SQLITE_PATH: join(stateRoot, "state.sqlite"),
+      SWEEP_DUST_STATE_PATH: join(stateRoot, "state.json"),
+      SWEEP_DUST_JOB_LOG_PATH: join(stateRoot, "jobs.jsonl"),
+      SWEEP_DUST_AUDIT_LOG_PATH: join(stateRoot, "audit.jsonl"),
+      SWEEP_DUST_RUNTIME_BINDING_SHA256: runtimeBindingHash,
+      SWEEP_DUST_STORAGE_KIND: "sqlite",
+    };
+    const tokenRegistry = signedRegistry();
+    const scanner = {
+      async scan() {
+        return executed ? [] : [{
+          chainId: 59144,
+          token: lineaUsdc as `0x${string}`,
+          symbol: "USDC",
+          decimals: 6,
+          balanceRaw: 252_203n,
+          rawBalanceState: "resolved" as const,
+          executionEvidenceState: "verified" as const,
+          humanAmount: "0.252203",
+          usdValue: "0.252203",
+          isDust: true,
+        }];
+      },
+      async scanInventory() {
+        return {
+          balances: await this.scan(),
+          nativeBalances: [{
+            chainId: 59144,
+            symbol: "ETH",
+            amount: "0.000127",
+            usdValue: "0.19",
+            assetId: "eip155:59144/slip44:60",
+            nativePriceUsd: "1500",
+          }],
+        };
+      },
+      async scanNativeBalances() {
+        return [{
+          chainId: 59144,
+          symbol: "ETH",
+          amount: "0.000127",
+          usdValue: "0.19",
+          assetId: "eip155:59144/slip44:60",
+          nativePriceUsd: "1500",
+        }];
+      },
+      async tokenBalanceRaw(input: { token: string }) {
+        if (input.token.toLowerCase() === lineaUsdc) {
+          return executed ? 0n : 252_203n;
+        }
+        return executed ? 149_236_377_359_417_671_680n : 0n;
+      },
+    };
+    const authoritySpy = vi.spyOn(executionAuthorityModule, "agentWalletExecutionAuthority")
+      .mockReturnValue({ verified: true });
+    try {
+      const preflight = await runSkillRuntimePreflight([], { env, tokenRegistry, agentWallet: adapter });
+      expect(preflight).toMatchObject({
+        ready: true,
+        executeReady: true,
+        checks: {
+          localState: { status: "pass", encrypted: true },
+          agentWallet: { status: "pass", walletMode: "byok", passwordRequiredForExecute: true },
+        },
+      });
+
+      const preview = await runSkillRuntimePreview([
+        "--intent", "Свапни все активы во всех сетях в актив линея в сети линея",
+        "--allow-external-token-risk-lookup",
+      ], {
+        env,
+        tokenRegistry,
+        agentWallet: adapter,
+        scanner,
+        nowUnixSeconds: 1_700_000_000,
+        nowMilliseconds: () => 1_700_000_000_000,
+      });
+      expect(preview["summary"]).toMatchObject({
+        sweepMode: "single-destination",
+        destinationChainId: 59144,
+        destinationToken: "LINEA",
+        executableStepCount: 1,
+        quotePlanReady: true,
+        submissionReady: true,
+        maxSlippagePercent: "5",
+      });
+
+      const consent = await runSkillRuntimeConsent(["--confirm", "EXECUTE_REAL_SWAPS"], {
+        env,
+        tokenRegistry,
+        nowUnixSeconds: 1_700_000_005,
+      });
+      const proof = consent["consentProof"] as string;
+      expect(proof).toMatch(/^[A-Za-z0-9_-]{43,128}$/u);
+
+      const execution = await runSkillRuntimeExecute(["--consent-proof", proof], {
+        env,
+        tokenRegistry,
+        agentWallet: adapter,
+        scanner,
+        nowUnixSeconds: 1_700_000_010,
+        promptByokPassword: async () => "my-local-byok-passphrase",
+      });
+      const job = execution["job"] as { sweepId: string; status: string };
+      expect(job.status).toBe("running");
+
+      const status = await runSkillRuntimeStatus(["--sweep-id", job.sweepId], {
+        env,
+        tokenRegistry,
+        agentWallet: adapter,
+        scanner,
+        nowUnixSeconds: 1_700_000_020,
+      });
+      expect(status["job"]).toMatchObject({
+        sweepId: job.sweepId,
+        status: "completed",
       });
     } finally {
       authoritySpy.mockRestore();

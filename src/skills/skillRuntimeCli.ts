@@ -91,6 +91,7 @@ import {
   createPersistentStatusStore,
   type PersistentStorePaths,
 } from "../storage/persistentStores.js";
+import { inspectSqliteRuntimeReadiness, type SqliteRuntimeReadiness } from "../storage/sqliteStores.js";
 import {
   assertSkillSweepDustConsentMatchesBinding,
   buildSkillSweepDustPreviewResult,
@@ -296,6 +297,13 @@ export async function runSkillRuntimePreflight(
     env["SWEEP_DUST_SQLITE_PATH"]?.trim() &&
     runtimeBound
   );
+  const sqliteReadiness: SqliteRuntimeReadiness = localStateConfigured
+    ? inspectSqliteRuntimeReadiness(
+      env["SWEEP_DUST_SQLITE_PATH"]!.trim(),
+      env["SWEEP_DUST_LOCAL_STATE_ENCRYPTION_KEY"]!.trim(),
+    )
+    : { ok: true, state: "missing" };
+  const localStateReady = localStateConfigured && sqliteReadiness.ok;
   let agentWalletReady = false;
   let agentWalletActive = false;
   let agentWalletCapabilityReady = false;
@@ -451,14 +459,17 @@ export async function runSkillRuntimePreflight(
     agentWalletReasonCode = executionAuthority.reasonCode;
     agentWalletRecoveryAction = executionAuthority.recoveryAction;
   }
-  const executeReady =
-    previewReady &&
+  const agentWalletCheckReady =
     !offline &&
     agentWalletReady &&
     agentWalletActive &&
     agentWalletCapabilityReady &&
     executionAuthority.verified &&
     (runtimeEnvironment.isAutoMode || !byokUnlockOnlyBlocker);
+  const executeReady =
+    previewReady &&
+    localStateReady &&
+    agentWalletCheckReady;
   return {
     skill: skillSweepDustDescriptor(),
     mode: "preflight",
@@ -472,7 +483,16 @@ export async function runSkillRuntimePreflight(
         artifactBound: runtimeBound,
         serverRequired: false,
       },
-      localState: { status: localStateConfigured ? "pass" : "block", encrypted: localStateConfigured },
+      localState: {
+        status: localStateReady ? "pass" : "block",
+        encrypted: localStateConfigured,
+        ...(!sqliteReadiness.ok
+          ? {
+            reasonCode: sqliteReadiness.reasonCode,
+            recoveryAction: sqliteReadiness.recoveryAction,
+          }
+          : {}),
+      },
       tokenRegistry: {
         status: registryReady ? "pass" : "block",
         loaded: true,
@@ -483,7 +503,7 @@ export async function runSkillRuntimePreflight(
       agentWallet: {
         status: offline
           ? "not_checked"
-          : executeReady
+          : agentWalletCheckReady
             ? "pass"
             : "block",
         activeWallet: offline ? "not_checked" : agentWalletActive,
@@ -1720,7 +1740,8 @@ async function promptHiddenByokPasswordFromTty(): Promise<string | undefined> {
       resolvePromise(value);
     };
     const onData = (chunk: Buffer | string) => {
-      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const rawText = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const text = rawText.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/gu, "");
       for (const character of text) {
         if (character === "\r" || character === "\n") {
           finish(buffer);
@@ -1851,6 +1872,8 @@ const previewValueArguments = new Set([
   "--risk-mode",
 ]);
 
+const defaultSkillAutoMaxSlippagePercent = "5";
+
 function parseSkillRuntimePreviewArguments(
   argv: string[],
   options: { allowSelectionFilters?: boolean },
@@ -1927,6 +1950,13 @@ function parseSkillRuntimePreviewArguments(
   const naturalIntentRequested = naturalIntent !== undefined;
   if (naturalIntent !== undefined) {
     normalized.unshift(...previewArgumentsFromNaturalIntent(naturalIntent, normalized));
+  }
+  if (
+    !normalized.includes("--max-slippage-percent") &&
+    !env["SWEEP_DUST_MAX_SLIPPAGE_PERCENT"]?.trim() &&
+    !env["SWEEP_DUST_MAX_SLIPPAGE"]?.trim()
+  ) {
+    normalized.push("--max-slippage-percent", defaultSkillAutoMaxSlippagePercent);
   }
   const riskModeIndex = normalized.indexOf("--risk-mode");
   const explicitSafeOnly = riskModeIndex >= 0 && normalized[riskModeIndex + 1] === "safe-only";

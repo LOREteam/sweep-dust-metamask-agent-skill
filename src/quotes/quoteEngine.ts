@@ -308,7 +308,11 @@ export class QuoteEngine {
         if (this.abortSignal?.aborted) {
           throw previewQuoteCancelledError();
         }
-        if (classifyAgentWalletQuoteFailure(error) !== "agent_wallet_liquidity_unavailable") {
+        const failureCode = classifyAgentWalletQuoteFailure(error);
+        if (
+          failureCode !== "agent_wallet_liquidity_unavailable" &&
+          failureCode !== "agent_wallet_quote_destination_amount_validation_failed"
+        ) {
           throw error;
         }
         lastError = error;

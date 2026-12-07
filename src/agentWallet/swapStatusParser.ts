@@ -20,7 +20,13 @@ const nestedDataStatusLinePattern = /^ {2}(?:status|requestStatus|swapStatus):[ 
 export function parseSwapStatusState(swapStatusOutput: string): AgentWalletPendingRequest["status"] {
   const statuses = statusValuesAtReviewedScope(swapStatusOutput)
     .map((status) => status.toUpperCase())
-    .map((status) => status === "COMPLETE" ? "COMPLETED" : status);
+    .map((status) =>
+      status === "COMPLETE"
+        ? "COMPLETED"
+        : status === "SUBMITTED"
+          ? "BROADCASTED"
+          : status
+    );
   const uniqueStatuses = [...new Set(statuses)];
   if (
     statuses.length === 0 ||

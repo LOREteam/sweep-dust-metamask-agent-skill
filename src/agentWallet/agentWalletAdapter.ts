@@ -302,6 +302,7 @@ export class AgentWalletAdapter implements AgentWalletHost {
       throw executeByokUnlockFailureError(failure)
         ?? commandError("MetaMask Agent Wallet command failed", args, failure, diagnosticSecretValues);
     }
+    result = normalizeSuccessfulReadOnlyCommandResult(result);
     if (result.exitCode !== 0) {
       const unlockFailure = executeByokUnlockFailureError(result);
       if (unlockFailure) {
@@ -318,6 +319,12 @@ export class AgentWalletAdapter implements AgentWalletHost {
     const safeExecuteStdout = redactExactDiagnosticSecrets(result.stdout, diagnosticSecretValues);
     const pending = tryParseExecuteQuoteOutput(safeExecuteStdout);
     if (pending) {
+      if (!pending.pollingId && pending.status === "BROADCASTED") {
+        const terminal = await this.terminalSwapStatus(quoteId);
+        if (terminal) {
+          return terminal;
+        }
+      }
       return pending;
     }
     const terminal = await this.terminalSwapStatus(quoteId);
@@ -360,6 +367,7 @@ export class AgentWalletAdapter implements AgentWalletHost {
     } catch {
       return undefined;
     }
+    result = normalizeSuccessfulReadOnlyCommandResult(result);
     if (result.exitCode !== 0) {
       return undefined;
     }
@@ -532,11 +540,12 @@ export class AgentWalletAdapter implements AgentWalletHost {
   private async runMm(args: string[], timeoutMs?: number): Promise<CommandResult> {
     const diagnosticSecretValues = this.diagnosticSecretValues();
     try {
-      const result = await this.runner.run(
+      const rawResult = await this.runner.run(
         "mm",
         args,
         timeoutMs === undefined ? undefined : { timeoutMs },
       );
+      const result = normalizeSuccessfulReadOnlyCommandResult(rawResult);
       if (result.exitCode !== 0) {
         throw commandError("MetaMask Agent Wallet command failed", args, result, diagnosticSecretValues);
       }
@@ -761,8 +770,8 @@ export function parseTransferOutput(stdout: string): AgentWalletPendingRequest {
 
 function parseExecuteQuoteOutput(stdout: string): AgentWalletPendingRequest {
   const pollingId = uniqueToonField(stdout, "pollingId");
-  const status = parseRequiredPendingStatus(uniqueToonField(stdout, "status"), stdout);
-  if (!pollingId && !pollingIdOptionalStatuses.has(status)) {
+  const status = parseExecuteQuoteStatus(stdout);
+  if (!pollingId && status !== "BROADCASTED" && !pollingIdOptionalStatuses.has(status)) {
     throw parseError("MetaMask Agent Wallet execute output did not include pollingId", stdout);
   }
   if (pollingId) {
@@ -774,6 +783,17 @@ function parseExecuteQuoteOutput(stdout: string): AgentWalletPendingRequest {
     status,
     intent: uniqueToonField(stdout, "intent") ?? "Execute swap quote",
   };
+}
+
+function parseExecuteQuoteStatus(stdout: string): PendingStatus {
+  try {
+    return parseRequiredPendingStatus(uniqueToonField(stdout, "status"), stdout);
+  } catch (error) {
+    if (error instanceof SweepDustError && error.message.includes("duplicate status fields")) {
+      return parseSwapStatusState(stdout);
+    }
+    throw error;
+  }
 }
 
 function tryParseExecuteQuoteOutput(stdout: string): AgentWalletPendingRequest | undefined {

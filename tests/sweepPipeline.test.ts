@@ -4207,6 +4207,302 @@ raw quote body
     ]);
   });
 
+  it("allows execution when local native balance strictly exceeds dependent fees plus 25% buffer and no funding chain can top up", async () => {
+    const wallet = fakeAgentWallet({
+      quoteSwap: async (input): Promise<AgentWalletQuote> => ({
+        quoteId: "quote-linea-usdc",
+        fromSymbol: input.fromSymbol,
+        toSymbol: input.toSymbol,
+        fromChainId: input.fromChainId,
+        toChainId: input.toChainId,
+        amount: input.amount,
+        raw: `quote:
+  destAssetAmount: "1000000000000000"
+  minDestAssetAmount: "990000000000000"
+  feeData:
+    metabridge:
+      usd: "0.031"
+`,
+      }),
+    });
+
+    const result = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings: {
+        ...defaultSettings(),
+        sourceChainIds: [59144],
+        destinationChainId: 59144,
+        destinationToken: "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+        destinationSymbol: "LINEA",
+        minNetProfitUsd: "0",
+        nativeGasReserveUsd: "1",
+      },
+      nowUnixSeconds: 1_000,
+      scanner: scanner([
+        {
+          chainId: 59144,
+          token: "0x176211869ca2b568f2a7d4ee941e073a821ee1ff",
+          symbol: "USDC",
+          decimals: 6,
+          balanceRaw: 250_000n,
+          humanAmount: "0.25",
+          usdValue: "0.25",
+          isDust: true,
+        },
+      ], [
+        nativeBalance({ chainId: 59144, amount: "0.000127", usdValue: "0.19" }),
+      ]),
+      agentWallet: wallet,
+      tokenRegistry: tokenRegistry([
+        {
+          chainId: 59144,
+          token: "0x176211869ca2b568f2a7d4ee941e073a821ee1ff",
+          symbol: "USDC",
+          decimals: 6,
+        },
+        {
+          chainId: 59144,
+          token: "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+          symbol: "LINEA",
+          decimals: 18,
+        },
+      ]),
+    });
+
+    expect(result.preview.steps).toHaveLength(1);
+    expect(result.preview.skipped).toEqual([]);
+  });
+
+  it("blocks execution when local native balance is positive but <= dependent fees plus 25% buffer and no funding chain can top up", async () => {
+    const wallet = fakeAgentWallet({
+      quoteSwap: async (input): Promise<AgentWalletQuote> => ({
+        quoteId: "quote-linea-usdc",
+        fromSymbol: input.fromSymbol,
+        toSymbol: input.toSymbol,
+        fromChainId: input.fromChainId,
+        toChainId: input.toChainId,
+        amount: input.amount,
+        raw: `quote:
+  destAssetAmount: "1000000000000000"
+  minDestAssetAmount: "990000000000000"
+  feeData:
+    metabridge:
+      usd: "0.031"
+`,
+      }),
+    });
+
+    const result = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings: {
+        ...defaultSettings(),
+        sourceChainIds: [59144],
+        destinationChainId: 59144,
+        destinationToken: "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+        destinationSymbol: "LINEA",
+        minNetProfitUsd: "0",
+        nativeGasReserveUsd: "1",
+      },
+      nowUnixSeconds: 1_000,
+      scanner: scanner([
+        {
+          chainId: 59144,
+          token: "0x176211869ca2b568f2a7d4ee941e073a821ee1ff",
+          symbol: "USDC",
+          decimals: 6,
+          balanceRaw: 250_000n,
+          humanAmount: "0.25",
+          usdValue: "0.25",
+          isDust: true,
+        },
+      ], [
+        nativeBalance({ chainId: 59144, amount: "0.000015", usdValue: "0.03" }),
+      ]),
+      agentWallet: wallet,
+      tokenRegistry: tokenRegistry([
+        {
+          chainId: 59144,
+          token: "0x176211869ca2b568f2a7d4ee941e073a821ee1ff",
+          symbol: "USDC",
+          decimals: 6,
+        },
+        {
+          chainId: 59144,
+          token: "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+          symbol: "LINEA",
+          decimals: 18,
+        },
+      ]),
+    });
+
+    expect(result.preview.steps).toEqual([]);
+    expect(result.preview.skipped).toEqual([
+      expect.objectContaining({
+        symbol: "USDC",
+        code: "policy",
+        diagnosticCode: "policy_native_gas_top_up_scope",
+      }),
+    ]);
+  });
+
+  it("preserves local gas sufficiency at execute time and fails closed if native gas drops to <= 125% of fees", async () => {
+    const lineaUsdc = {
+      chainId: 59144,
+      token: "0x176211869ca2b568f2a7d4ee941e073a821ee1ff" as HexAddress,
+      symbol: "USDC",
+      decimals: 6,
+      balanceRaw: 250_000n,
+      humanAmount: "0.25",
+      usdValue: "0.25",
+      isDust: true,
+    };
+    const executeCalls: string[] = [];
+    let executeAttempt = 0;
+    const wallet = fakeAgentWallet({
+      quoteSwap: async (input): Promise<AgentWalletQuote> => ({
+        quoteId: "quote-linea-usdc",
+        fromSymbol: input.fromSymbol,
+        toSymbol: input.toSymbol,
+        fromChainId: input.fromChainId,
+        toChainId: input.toChainId,
+        amount: input.amount,
+        raw: `quote:
+  destAssetAmount: "1000000000000000"
+  minDestAssetAmount: "995000000000000"
+  feeData:
+    metabridge:
+      usd: "0.03"
+`,
+      }),
+      executeQuote: async (quoteId): Promise<AgentWalletPendingRequest> => {
+        executeCalls.push(quoteId);
+        executeAttempt += 1;
+        return {
+          pollingId: `poll-local-gas-${executeAttempt}`,
+          status: "COMPLETED",
+          intent: "swap",
+        };
+      },
+    });
+    const settings = {
+      ...defaultSettings(),
+      sourceChainIds: [59144],
+      destinationChainId: 59144,
+      destinationToken: "0x1789e0043623282d5dcc7f213d703c6d8bafbb04" as HexAddress,
+      destinationSymbol: "LINEA",
+      minNetProfitUsd: "0",
+      nativeGasReserveUsd: "1",
+    };
+    const registry = tokenRegistry([
+      tokenRegistryEntry({
+        chainId: 59144,
+        token: "0x176211869ca2b568f2a7d4ee941e073a821ee1ff",
+        symbol: "USDC",
+        decimals: 6,
+      }),
+      tokenRegistryEntry({
+        chainId: 59144,
+        token: "0x1789e0043623282d5dcc7f213d703c6d8bafbb04",
+        symbol: "LINEA",
+        decimals: 18,
+      }),
+    ]);
+
+    const reviewed = await runSweepPipeline({
+      mode: "quote",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: false,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: scanner([lineaUsdc], [
+        nativeBalance({ chainId: 59144, amount: "0.000095", usdValue: "0.19" }),
+      ]),
+      agentWallet: wallet,
+      tokenRegistry: registry,
+    });
+
+    expect(reviewed.plan.localGasSufficiencyChainIds).toEqual([59144]);
+    expect(reviewed.preview.steps).toHaveLength(1);
+
+    await expect(runSweepPipeline({
+      mode: "execute",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: true,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: scanner([lineaUsdc], [
+        nativeBalance({ chainId: 59144, amount: "0.0000185", usdValue: "0.037" }),
+      ]),
+      agentWallet: wallet,
+      statusStore: new InMemoryStatusStore(),
+      jobStore: new InMemorySweepJobStore(() => 1_000),
+      tokenRegistry: registry,
+      tokenRegistryMetadata: signedRegistryMetadata(),
+      tokenRegistryHash: signedRegistryMetadata().sha256,
+      sweepId: "local-gas-sufficiency-drift-blocked",
+      previewIntentHash: "d".repeat(64),
+      expectedPreviewHash: previewHash(reviewed.preview),
+      reviewedPlan: internalExecutionPlanForResult(reviewed),
+      reviewedPreview: reviewed.preview,
+    })).rejects.toMatchObject({
+      code: "PREVIEW_INTENT_INVALID",
+      details: {
+        check: "fresh_native_balance",
+        reasonCode: "balance_or_reserve_changed",
+      },
+    });
+    expect(executeCalls).toEqual([]);
+
+    let scanCall = 0;
+    const executeScanner: BalanceScanner = {
+      scan: async () => {
+        scanCall += 1;
+        return scanCall <= 2
+          ? [lineaUsdc]
+          : [];
+      },
+      scanNativeBalances: async () => [
+        nativeBalance({ chainId: 59144, amount: "0.000095", usdValue: "0.19" }),
+      ],
+      tokenBalanceRaw: async ({ token }) =>
+        token.toLowerCase() === "0x1789e0043623282d5dcc7f213d703c6d8bafbb04"
+          ? (executeCalls.length > 0 ? 1_000_000_000_000_000n : 0n)
+          : (executeCalls.length > 0 ? 0n : 250_000n),
+    };
+    const executed = await runSweepPipeline({
+      mode: "execute",
+      allowDemoAccount: false,
+      includeRaw: false,
+      waitForMfa: true,
+      settings,
+      nowUnixSeconds: 1_000,
+      scanner: executeScanner,
+      agentWallet: wallet,
+      statusStore: new InMemoryStatusStore(),
+      jobStore: new InMemorySweepJobStore(() => 1_000),
+      tokenRegistry: registry,
+      tokenRegistryMetadata: signedRegistryMetadata(),
+      tokenRegistryHash: signedRegistryMetadata().sha256,
+      sweepId: "local-gas-sufficiency-execute-ok",
+      previewIntentHash: "e".repeat(64),
+      expectedPreviewHash: previewHash(reviewed.preview),
+      reviewedPlan: internalExecutionPlanForResult(reviewed),
+      reviewedPreview: reviewed.preview,
+    });
+
+    expect(executeCalls).toEqual(["quote-linea-usdc"]);
+    expect(executed.executionResult?.status).toBe("completed");
+    expect(executed.executionResult?.completedAgentWalletQuoteIds).toEqual(["quote-linea-usdc"]);
+  });
+
   it("keeps native gas reserve requirements independent per source chain", async () => {
     const wallet = fakeAgentWallet({
       quoteSwap: async (input): Promise<AgentWalletQuote> => {

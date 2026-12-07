@@ -20,7 +20,7 @@ On first run, the runtime auto-initializes a 32-byte hex `SWEEP_DUST_LOCAL_STATE
 2. Translate the user's request (up to 500 chars across 12+ languages) into `--intent "<request>"`. If the mode or destination is ambiguous (e.g. `ambiguous_any_destination`), ask **one** short clarification question in the user's language while preserving already-extracted parameters (such as `--max-dust-usd 10`).
 3. Profitability-first default: `--allow-uneconomic-swaps` defaults to `false` (strictly positive net USD). Pass `--allow-uneconomic-swaps true` only when the user explicitly chooses cleanup over net profit.
 4. For `single-destination`, accept native destinations (`--destination-symbol`) or curated ERC-20 destination tokens (`--destination-token <symbol-or-address>`). `per-chain-native` omits destination flags.
-5. In the ordinary flow, offer per-token threshold (default `100` USD, cap `1000`), maximum fee per operation, total fee cap (`--max-total-fees-usd`, default `10`, cap `100`), and maximum slippage (default `0.5%`, cap `10%`, single retry at max if higher than `0.5%`).
+5. In the ordinary flow, offer per-token threshold (default `100` USD, cap `1000`), maximum fee per operation, total fee cap (`--max-total-fees-usd`, default `10`, cap `100`), and maximum slippage (starts at `0.5%`, auto-ladders up to `5%` by default when omitted, cap `10%`).
 6. Run `node <skill-directory>/scripts/sweep-dust.mjs inventory ...` when interactive row selection is needed before quoting. Show `summary` (`operationCount`, `executionGroupCount`, `expectedResult`, `recommendedAction`) and chain-grouped rows using opaque `selectionId`s. Inventory selection displays up to 50 rows (<32 KB); quoted `preview`/`refine` returns all selected and blocked rows through the 512-row `assets` cap (<400 KB).
 7. If present, show redacted `inventoryParity` as aggregate coverage only (`inventoryCoverageExplanation`, `blockedReasonGroups`, `blockedDiagnosticDetails`, `blockedReasonExplanations`, `readOnlyRawBalanceUnavailable`). Treat an incomplete source network as unknown, not empty.
 
@@ -36,7 +36,7 @@ On first run, the runtime auto-initializes a 32-byte hex `SWEEP_DUST_LOCAL_STATE
 2. After explicit user approval, issue the one-time 5-minute `consentProof`:
 
 ```bash
-node <skill-directory>/scripts/sweep-dust.mjs consent
+node <skill-directory>/scripts/sweep-dust.mjs consent --confirm EXECUTE_REAL_SWAPS
 ```
 
 3. Submit execution with that `consentProof`:
